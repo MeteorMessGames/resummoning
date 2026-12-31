@@ -20,7 +20,8 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
 | `tests/shot.c`, `tests/match.c` | draw a level to a file; compare it with a DOSBox picture |
 
 ## Things to know
-- `World` holds the whole game state and is what a save contains. The save format is `RESUM04`;
+- `World` holds the whole game state and is what a save contains. The save format is `RESUM04`, with the
+  seconds played in the last four bytes (missing in the first 04 files);
   01 to 03 still load. Changing `World`, `Magic` or `Fight` needs a new version and an upgrade path,
   and `old_save` in the test makes old files to check it.
 - `World.small_pack` is 1 in Classic. The rules use it where the modes differ.

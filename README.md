@@ -13,29 +13,37 @@ ending yet. Until there is character creation you are a beginning sorcerer. The 
 Otto gives lies on the floor for now. Enchanted worn gear only counts as armour.
 
 ## Controls
-- Move: WASD, arrow keys or numpad, or click (or hold) on the floor. How fast you go depends on your
+- Move: WASD (Modern), arrow keys or numpad, or click (or hold) on the floor. How fast you go depends on your
   agility, load, tiredness and footwear, as in the original.
 - Use or pick up: click it, or E for the nearest thing. Hold Alt to label everything in view.
 - Character panel: `-` raises it, `+` lowers it, with Shift all the way; I or a click
-  on the portrait does both. Its top edge can be dragged.
-- Fight: click a monster to walk up and keep hitting it, right-click for the weapon's second attack, or
-  hold Space to hit the closest (Modern). Keys 1 to 3 are the right hand's gold gems and 4 to 6
+  on the portrait does both. `[` raises it all the way and `]` lowers it; again puts it back. Its top edge can be dragged.
+- Fight (Modern): hold the left button on a monster to walk up and keep hitting it, or the right button for the
+  weapon's second attack; Space hits the closest. The middle button or R casts your last spell at the mouse.
+  Hold Q to aim a throw from the right hand, Shift+Q from the left, and let go to throw; the right button cancels.
+  A gold outline means you can hit it from here, "not in line" that a shot would miss. The gems show their keys.
+- Quick slots (Modern): drag a potion, rune, food or weapon onto 7, 8, 9 or 0, then press the key. Right-click empties one.
+- Keys 1 to 3 are the right hand's gold gems and 4 to 6
   the left hand's: two attacks and a throw. They work in both modes, as does clicking the gems.
+- Classic has the original's keys: A, W and S change the green gem, the middle button is the right hand's first
+  attack, the right button picks up, and Space lets the arrows, Enter and D work on the pack. Load from the menu.
 - Items: drag them, or click to pick up and click to put down. Drop them on the
   figure to wear them, or outside the panel to leave them. Right-click wears, takes
   off, or empties a container. T takes what you stand on. The wheel shows more shelves.
 - Spells: look at a parchment in your pack to learn its hand signs. F10 opens the
   memorising screen: make the signs (A to L, or click) and press Enter. In Modern you can
-  just click a spell you know. F1 to F4 or a blue gem casts; Alt+F1 to F4 or right-click
+  just click a spell you know. F1 to F4 or a blue gem casts; Alt+F1 to F4 (or Shift in Modern) or right-click
   picks another spell. Click the green gem for your magic
   skills, and again for weapon skills.
 - Runes, potions and food: right-click to use (Modern), or hold one and click its gold gem.
-- Save: F5. Load: F9. The game also saves when you change level or quit.
+- `?` shows health, magic, load and armour; V the version; Alt+T the time; Ctrl+T how long you have played.
+  Alt+A opens the menu at New game, Alt+Q at Save and quit.
+- Save: F5. Load: F9 (Modern). The game also saves when you change level or quit.
 - Zoom: mouse wheel. Map: Tab or M. Full screen: F11 or Alt+Enter. Menu: Esc, O or the disk
 
 The menu switches between **Modern** and **Classic**. Classic moves in the
 original's 8-pixel steps with its camera, shows as much of the dungeon as the original did, and
-has no running, zoom, map or labels. Its spell points
+has no zoom, map or labels. Its spell points
 come back at the original's pace, a quarter of Modern's.
 
 Saves and settings are kept in your user folder (`%APPDATA%\Resummoning` on

@@ -38,8 +38,8 @@ switch that puts the original's behaviour back.
 Done: data readers, drawing, walking, doors, levers, plates, items, containers, worn gear, magic,
 the character panel, map, saves, Modern/Classic switch, monsters and fighting.
 
-**Git state:** everything up to smooth enemies and the original's speeds is committed and pushed. The Windows
-desktop and the laptop got that build on 2026-12-31; nobody has said yet how it runs there.
+**Git state:** everything up to the new controls and the skulls' lettering is committed and pushed, and was delivered
+to the Windows desktop and the laptop on 2026-12-31; nobody has said yet how it runs there.
 
 The mockup (link in `work/local-notes.md`) has seven real frames. The owner asked for the roll text in
 Modern too; it is in.
@@ -59,6 +59,11 @@ speed comes from the original's formula, spell bolts fly at the original's speed
 The panel's agility includes what the load does to it, as in the original (approved). A lowered attribute is red and a
 raised one blue, with its normal value after it, as in the original. In Modern, pointing at one says why (approved).
 
+Controls (approved): Modern fights with the mouse, aims throws with Q, has quick slots and shows keys on the gems; Classic
+has exactly the original's keys. Code: `on_key`, `og_key`, `pack_key`, `on_button`, `fight_on`, `draw_aim`, `draw_keys` in
+`src/main.c`. Quick slots are kept in the settings, by item type. Skulls speak in the original's large lettering (approved).
+Not tried on real Windows: Alt+F4 no longer closing the game, and the Sticky Keys question staying away.
+
 ## Next steps, in order
 1. Try on screen what has only been tested as rules or not at all: bows, throwing, attack spells and
    wands on monsters, monsters that cast, a kill and its loot, dying in Classic. The Windows
@@ -67,7 +72,8 @@ raised one blue, with its normal value after it, as in the original. In Modern, 
    Until then clicking a person says talking is not in yet, and the Kano Parchment that Otto gives
    lies on the floor in front of them (`magic_give_kano` in `src/magic.c`; remove it then).
 3. Character creation (now everyone starts as the same beginning sorcerer).
-4. Loading the original's saves, sound and music, intro, ending, then MT-32. See `docs/plan.md`.
+0. **Asked for by the owner: loading the original's saves** (`*.SAV`). In progress.
+4. Sound and music, intro, ending, then MT-32. See `docs/plan.md`.
 
 ## Known gaps
 - Powers of enchanted worn gear (amulets and so on, effects 128 and up) do nothing apart from their armour

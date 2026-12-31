@@ -768,11 +768,36 @@ static void strike(World *w, int slot, int which, int target)
     hero_practise(w, k, damage < 50 ? 1 : 2);
 }
 
+static int throw_range(const World *w, int item)
+{
+    int weight = item_weight(w, item);
+    return (100 - (weight > 100 ? 100 : weight)) / 5 + 5;
+}
+
+int hero_throw_path(const World *w, int hand, int dir, int16_t at[][2], int max, int *hit)
+{
+    int item = w->pack[hand_slot(hand)], n = 0, x = w->hx + 8, y = w->hy + 24, by = dir == 1 || dir == 5 ? 4 : 8;
+    const int8_t *d = w->game->walls.dir[dir & 7];
+    *hit = -1;
+    if (item < 0 || !level_walkable(world_level((World *)w), (x + d[0] * 14) >> 5, (y + d[1] * 14) >> 5)) return 0;
+    x += d[0] * 6;
+    y += d[1] * 6;
+    for (int left = throw_range(w, item); left > 0 && n < max; left--) {
+        x += d[0] * by;
+        y += d[1] * by;
+        if (!level_walkable(world_level((World *)w), x >> 5, y >> 5) || world_blocked(w, x >> 5, y >> 5)) break;
+        at[n][0] = (int16_t)x;
+        at[n++][1] = (int16_t)y;
+        if ((*hit = monsters_hit_by((World *)w, x, y, 1, left > 125)) >= 0) break;
+    }
+    return n;
+}
+
 /* CODE.2 1f74:382a for how hard, and 0048:d757 for how far. */
 static int throw_item(World *w, int slot)
 {
     int item = w->pack[slot], weight = item_weight(w, item), kind = kind_of(w, item), type = w->item[item].type;
-    int range = (100 - (weight > 100 ? 100 : weight)) / 5 + 5;
+    int range = throw_range(w, item);
     int spear = type == 103 || type == 104 || type == 117 || type == 109;
     int power = spear ? dice_byte(w, info(w, item)[7]) : kind == K_ARROW ? 1 : weight / 10 + 1;
     const int8_t *d = w->game->walls.dir[w->facing & 7];

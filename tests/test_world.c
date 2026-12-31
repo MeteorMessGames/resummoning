@@ -66,14 +66,14 @@ static int old_save(const char *path, int levels, const char *version)
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     fseek(f, 0, SEEK_END);
-    size_t n = (size_t)ftell(f), tail = levels * sizeof(Level), keep = sizeof((World *)0)->item + sizeof((World *)0)->pack;
-    size_t magic = version[6] == '3' ? sizeof(Magic) : 0, head = n - tail - keep - sizeof(Magic) - sizeof(Fight);
+    size_t n = (size_t)ftell(f) - 4, tail = levels * sizeof(Level), keep = sizeof((World *)0)->item + sizeof((World *)0)->pack;
+    size_t magic = version[6] == '4' ? sizeof(Magic) + sizeof(Fight) : version[6] == '3' ? sizeof(Magic) : 0, head = n - tail - keep - sizeof(Magic) - sizeof(Fight);
     uint8_t *b = malloc(n);
     rewind(f);
     size_t got = b ? fread(b, 1, n, f) : 0;
     fclose(f);
     if (got != n) { free(b); return -1; }
-    keep += magic; /* 03 kept the spells */
+    keep += magic; /* 03 kept the spells, 04 the creatures too; none kept the time played */
     uint32_t sum = mix(mix(2166136261u, b + head, keep), b + n - tail, tail);
     memcpy(b, version, 8);
     memcpy(b + head - 4, &sum, 4);
@@ -415,14 +415,18 @@ int main(int argc, char **argv)
     snprintf(path, sizeof path, "%s", argc > 2 ? argv[2] : "test.save");
     CHECK(world_save(&w, path) == 0);
     int row = w.row, col = w.col, load = pack_weight(&w);
+    w.played = 4000;
+    CHECK(world_save(&w, path) == 0);
     static Level before; before = *w.levels[1];
     world_close(&w);
     CHECK(world_open(&w, &g) == 0 && world_load(&w, path) == 0);
-    CHECK(w.no == 1 && w.row == row && w.col == col && pack_weight(&w) == load);
+    CHECK(w.no == 1 && w.row == row && w.col == col && pack_weight(&w) == load && w.played == 4000);
     CHECK(!memcmp(before.tile, w.levels[1]->tile, sizeof before.tile) && !memcmp(before.sq, w.levels[1]->sq, sizeof before.sq));
     int n0 = 0, n1 = 0;
     for (int i = 0; i < PACK_MAX; i++) n0 += w.pack[i] >= 0;
     int worn = w.pack[SLOT_BODY];
+    CHECK(old_save(path, w.count, "RESUM04") == 0 && world_load(&w, path) == 0 && w.played == 0 && w.fight.count == 1350);
+    CHECK(world_save(&w, path) == 0);
     CHECK(old_save(path, w.count, "RESUM03") == 0 && world_load(&w, path) == 0 && w.fight.count == 1350 && w.magic.known[10] == 0);
     CHECK(world_save(&w, path) == 0);
     CHECK(old_save(path, w.count, "RESUM02") == 0 && world_load(&w, path) == 0 && w.pack[SLOT_BODY] == worn);

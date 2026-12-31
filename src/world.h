@@ -33,6 +33,7 @@ typedef struct World {
     int turn;                    /* clock ticks saved up for the hero's next turn */
     int moved;                   /* the rules moved the hero: 1 same level, 2 new level */
     int dirty;                   /* walls or gates changed: light the level again */
+    double played;               /* seconds played, over every session */
     char say[512];               /* message for the player; empty when read */
 } World;
 

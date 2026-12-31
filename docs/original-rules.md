@@ -66,6 +66,20 @@ becomes WarMonger (100) after 250 damage.
 
 66 is not certain (it may open doors). 128 and up are powers of worn gear, not in the port yet.
 
+## Keys
+CODE.2 0048:02e1, a jump for each key. What the port does with them is in `README.md`.
+- Modifiers are looked up as 4 Alt, 3 Shift, 8 Ctrl. `/` character line, with Alt level, row, column. Alt+T the clock
+  (12-hour, midnight is 0), Ctrl+T "Active for", which is kept in the save. Checked in DOSBox.
+- `[` and `]` go all the way, and back to the last place when already there. `-` and `=` move 8 lines, with Shift all the way.
+- A, S, W the green gem; with Alt, A ends the game and asks first; C talks to the nearest, Alt+C centres the view.
+- Space swaps the arrows between the hero and the pack (0048:f130); Enter takes and puts down, D drops.
+- Middle button is key 1. Right button (0048:eaea) picks up or stows, or picks another spell on a gem.
+- The number of weapons with a second attack grows with skill: 13 for a beginner, 21 at skill 9.
+
+## Skulls
+CODE.2 0048:0831, checked in DOSBox. Font 0 (8x12), centred in 320, first line at 51, 13 apart, straight over the dungeon.
+Lines are the length divided by (width / 320 + 1), stretched to the next space, or cut at the last one if too wide.
+
 ## Hero
 - Level titles are TEXT 0x15 to 0x20, Wayfarer to Vanquisher. Level 2 needs 500 experience; a weapon
   skill's first goal is 10 points of practice.

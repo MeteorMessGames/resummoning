@@ -60,6 +60,8 @@ int attack_action(const struct World *w, int hand, int button); /* OBJECTS actio
 int attack_near(const struct World *w, int creature);     /* close enough to hit, whichever way the hero faces */
 /* target: who to hit, or -1 for whoever is in front. Returns 1 if the hero did something. */
 int hero_attack(struct World *w, int hand, int button, int target);
+/* Where the thing in a hand would fly: map pixels, a point a clock tick. hit: the creature it meets, or -1. */
+int hero_throw_path(const struct World *w, int hand, int dir, int16_t at[][2], int max, int *hit);
 
 int hero_agility(const struct World *w);                  /* with what the load adds or takes */
 int hero_now(const struct World *w, int attribute);       /* what the rules use at this moment */

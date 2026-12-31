@@ -616,6 +616,8 @@ int world_save(const World *w, const char *path)
         h.sum = mix(h.sum, l, sizeof *l);
         ok = fwrite(l, sizeof *l, 1, f) == 1;
     }
+    uint32_t played = (uint32_t)w->played; /* last, so that builds without it still read the rest */
+    ok = ok && fwrite(&played, sizeof played, 1, f) == 1;
     ok = ok && fseek(f, 0, SEEK_SET) == 0 && fwrite(&h, sizeof h, 1, f) == 1;
     ok = fclose(f) == 0 && ok;
     free(l);
@@ -650,6 +652,8 @@ int world_load(World *w, const char *path)
         ok = l && fread(l, sizeof *l, 1, f) == 1;
         if (ok) sum = mix(sum, l, sizeof *l);
     }
+    uint32_t played;
+    if (ok && fread(&played, sizeof played, 1, f) == 1) n->played = played; /* older saves end before it */
     fclose(f);
     ok = ok && sum == h.sum && h.row < (uint32_t)n->levels[h.no]->h && h.col < (uint32_t)n->levels[h.no]->w;
     if (!ok) { if (n) world_close(n); free(n); return -1; }
