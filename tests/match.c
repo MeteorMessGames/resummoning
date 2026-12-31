@@ -2,6 +2,7 @@
  * ref.rgb is a 320x128 RGB crop of the original's dungeon view. Finds the
  * level and square whose picture is closest and reports how close it is. */
 #include "../src/game.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,7 +27,7 @@ int main(int argc, char **argv)
     if (!f || fread(ref, 1, sizeof ref, f) != sizeof ref) return 2;
     fclose(f);
     Screen s = { W, H, malloc(W * H) };
-    long best = 1L << 60; int bl = 0, br = 0, bc = 0;
+    long best = LONG_MAX; int bl = 0, br = 0, bc = 0;
     for (int l = 0; l < (int)g.levels.count; l++) {
         if (level_load(&g.levels, (uint32_t)l, &lv)) continue;
         for (int r = 0; r < lv.h; r++) for (int c = 0; c < lv.w; c++) {
@@ -38,14 +39,14 @@ int main(int argc, char **argv)
         }
     }
     level_load(&g.levels, (uint32_t)bl, &lv); level_light(&lv, br, bc); level_shape(&lv, &g.walls);
-    int bx = 0, by = 0, same = 0; best = 1L << 60;
+    int bx = 0, by = 0, same = 0; best = LONG_MAX;
     for (int dy = -24; dy <= 24; dy++) for (int dx = -40; dx <= 40; dx++) {
         draw_level(&s, &g, &lv, NULL, square_x(br, bc) - 160 + dx, square_y(br, bc) - 48 + dy);
         long d = diff(&g, s.px, 1, best, &same);
         if (d < best) { best = d; bx = dx; by = dy; }
     }
     draw_level(&s, &g, &lv, NULL, square_x(br, bc) - 160 + bx, square_y(br, bc) - 48 + by);
-    diff(&g, s.px, 1, 1L << 60, &same);
+    diff(&g, s.px, 1, LONG_MAX, &same);
     printf("level %d row %d col %d, offset %d,%d: %d.%d%% of pixels match\n", bl, br, bc, bx, by, same / 10, same % 10);
     f = fopen(argv[3], "wb"); fprintf(f, "P6 %d %d 255\n", W, H);
     for (int i = 0; i < W * H; i++) fwrite(g.palette + s.px[i] * 3, 1, 3, f);
