@@ -30,7 +30,7 @@ int level_load(const Archive *a, uint32_t index, Level *lv)
         if (row == 0xFF || col == 0xFF) break;
         if (row >= lv->h || col >= lv->w || at + 3 > n) return -1;
         uint8_t items = p[at + 2];
-        if (items && lv->start_count < 512) lv->start[lv->start_count++] = (StartItems){ row, col, items, p + at + 3 };
+        if (at + 4 + items < n && (items || p[at + 4 + items] == 9) && lv->start_count < 512) lv->start[lv->start_count++] = (StartItems){ row, col, items, p + at + 3 };
         at += 3 + (size_t)items;
         if (at + 2 > n) return -1;
         int type = p[at + 1];

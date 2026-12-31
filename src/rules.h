@@ -11,4 +11,8 @@ void rules_put_item(World *w, int level, int row, int col, int item);
 void rules_weigh(World *w, int level, int row, int col, int by);
 void rules_open_gate(World *w, int row, int col);
 int rules_free_slot(const World *w);
+void rules_numbers(World *w, uint32_t id, int a, int b);  /* a message with one or two %d */
+int rules_portal(World *w, int *row, int *col);           /* 1 if there is a working portal; gives where it leads */
+/* Sends an item through the air from map pixel (x, y). 0 if it could not. */
+int rules_throw(World *w, int item, int x, int y, int dir, int range, int power, int by_hero, int arrow);
 #endif

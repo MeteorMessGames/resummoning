@@ -73,15 +73,36 @@ item; 9 cast; 10 set a mechanism's wanted value; 11 create item a. Script 255 is
 
 ## OBJECTS
 `u16 count`, `u16 first name in TEXT`, then 15 bytes each: 0 size (low 4 bits),
-1 name, 2 weight in half kilograms, 4-5 attack pictures, 6-7 damage, 3 container (low 4 bits + 1 slots, high 4 bits largest size),
-9 uses, 10 icon, 12 effect when used, 13 kind (0x40 weapon, 0x80 two-handed; low 6 bits: 0 head, 1 body,
+1 name, 2 weight in half kilograms, 4-5 what each attack does, 6-7 damage, 3 container (low 4 bits + 1 slots, high 4 bits largest size),
+8 recovery after each attack (high 4 bits first, low 4 second), 9 uses, 10 icon, 11 picture when worn or held (low 7 bits), 12 effect when used, 13 kind (0x40 weapon, 0x80 two-handed; low 6 bits: 0 head, 1 body,
 2 feet, 3 gloves, 4 quiver, 5 neck, 7 arrow), 14 parchment page. Pictures are the INIT
 bases in words 3 (pack) and 5 (floor) plus the icon number.
+
+## NPC
+`u16 count` (127), then 16 bytes for each kind of creature or person:
+
+| byte | meaning |
+|---|---|
+| 0 | 0 for a kind ("a skeleton"), else somebody with a name |
+| 2, 3 | health: byte 2 x 4, plus byte 3 ten-sided dice |
+| 4 | armour |
+| 5 | added to its attack roll |
+| 6 | way it faces at first |
+| 7 | picture, added to the INIT base for NPCs |
+| 8 | how it is animated; 100 to 104 only stand there (people) |
+| 9 | damage dice |
+| 10 | agility |
+| 11 | clock ticks between turns |
+| 12 | spell |
+| 13 | weapon class it is weak to |
+| 14-15 | flags: 4 peaceful, 0x10 leaves a body, 0x40 poisons, 0x80 bumps, 0x100 hostile, 0x200 flies, 0x400 immune, 0x800 gaze, 0x1000 never leaves, 0x2000 fireproof, 0x4000 grounded, 0x8000 cannot be poisoned |
 
 ## INIT (3210 bytes)
 Starts with `u16` art bases (word 3 pack icons, 4 worn gear, 5 floor items, 6 portraits,
 8 parchment pages, 9 hero, 11 tiles, 12 NPC, 13 decorations). At 0x1D: y, x on the figure for each worn picture.
 At 0x1EF: 254 shades for the marbled gems.
+At 0x44F: 4 x 96 x 4 bytes, where held things go: layer, frame, dy, dx. The block is (hand, + 2 if the picture number
+is over 0xB) ^ 1, the entry in it the hero's frame.
 Spells are numbered class * 10 + n (wizardry, sorcery, enchantry, healing). At 0xA4F: 40 costs.
 At 0xA77: 40 x 3 dice (count, sides, sides per skill). At 0xAEF: 40 x 9 letters, the hand signs.
 The last 51 bytes: 16 direction steps, 11 unknown, 20 wall edge flags, then

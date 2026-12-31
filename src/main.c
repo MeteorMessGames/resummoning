@@ -9,6 +9,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #ifdef _WIN32
 #include <windows.h>
 #include <shlobj.h>
@@ -56,6 +58,9 @@ typedef struct {
     double toast_left;
     int keep;                             /* write saves and settings */
     int quit;
+    int target, target_button;            /* creature being fought (Modern), or -1, and which attack */
+    double chase;                         /* seconds until the route to it is found again */
+    double since_save;
     int slant;                            /* last direction made with two keys, or -1 */
     Uint32 slant_at;
     int trace;                            /* testing: print position, facing and view each frame */
@@ -115,7 +120,7 @@ static void toast(App *a, const char *s)
 static int save_game(App *a, const char *name)
 {
     char path[1200];
-    if (!a->keep) return -1;
+    if (!a->keep || a->world.fight.dead) return -1;
     config_file(path, sizeof path, name);
     int bad = world_save(&a->world, path);
     if (bad) toast(a, "The game could not be saved.");
@@ -197,17 +202,26 @@ static void relight(App *a)
     a->world.dirty = 0;
 }
 
+/* Tells the rules exactly where the hero stands. */
+static void stand(App *a)
+{
+    a->world.hx = (int)floor(a->row * 32 + 0.5) + 8;
+    a->world.hy = (int)floor(a->col * 32 + 0.5) - 8;
+}
+
 /* Puts the hero on screen where the rules say they are. */
 static void place(App *a)
 {
     World *w = &a->world;
     int new_level = w->moved == 2;
     w->moved = 0;
-    a->hero = (Hero){ w->row, w->col, 0, 0, a->hero.facing, 1 };
+    a->hero = (Hero){ .row = w->row, .col = w->col, .facing = a->hero.facing, .step = 1, .body = BARE_BODY, .helm = BARE_HEAD };
     a->row = w->row;
     a->col = w->col;
     a->path_len = 0;
     a->want = USE_NONE;
+    a->target = -1;
+    stand(a);
     a->cam_x = square_x(w->row, w->col) + 16;
     a->cam_y = square_y(w->row, w->col) + 16;
     relight(a);
@@ -277,6 +291,37 @@ static int fits(const Level *lv, double row, double col)
     return 1;
 }
 
+/* Would the hero run into somebody at this exact position? */
+static int crowded(App *a, double row, double col)
+{
+    int x = (int)floor(row * 32 + 0.5) + 8, y = (int)floor(col * 32 + 0.5) - 8;
+    World *w = &a->world;
+    if (monsters_at(w, x, y) >= 0) return 1;
+    if (!a->classic || monsters_body(w, x, y) < 0) return 0; /* Modern steps over bodies */
+    monsters_push(w, x, y, x - w->hx, y - w->hy);
+    return monsters_body(w, x, y) >= 0;
+}
+
+static uint8_t taken[LEVEL_MAX][LEVEL_MAX]; /* a bit for each direction somebody stands in the way of */
+
+static void find_taken(App *a)
+{
+    const World *w = &a->world;
+    const Level *lv = lv_of(a);
+    memset(taken, 0, sizeof taken);
+    for (int i = 0; i < w->fight.count; i++) {
+        const Creature *c = &w->fight.c[i];
+        if (!c->live || c->level != w->no || c->hp <= 0) continue;
+        int row, col;
+        creature_square(c, &row, &col);
+        for (int r = row - 2; r <= row + 2; r++)
+            for (int k = col - 2; k <= col + 2; k++)
+                for (int d = 0; d < 8 && r >= 0 && k >= 0 && r < lv->h && k < lv->w; d++)
+                    for (int t = 8; t <= 32; t += 8)
+                        if (creature_touches(c, r * 32 + 8 + face_step[d][0] * t, k * 32 - 8 + face_step[d][1] * t)) taken[r][k] |= (uint8_t)(1 << d);
+    }
+}
+
 /* Places a route avoids unless the player points at them. */
 static int hazard(const Level *lv, int r, int c)
 {
@@ -337,10 +382,11 @@ static void route_to(App *a, int row, int col)
     for (int i = 0; i < STATES; i++) cost[i] = INT_MAX;
     memset(queued, 0, sizeof queued);
     a->path_len = 0;
+    find_taken(a);
     for (int d = -1; d < 8; d++) { /* start through this square's middle or straight to a neighbour's */
         int r = a->hero.row, c = a->hero.col, f;
         if (d >= 0) {
-            if (!can_step(lv, r, c, d)) continue;
+            if (!can_step(lv, r, c, d) || (taken[r][c] >> d & 1)) continue;
             r += face_step[d][0];
             c += face_step[d][1];
             if ((r != row || c != col) && hazard(lv, r, c)) continue;
@@ -359,7 +405,7 @@ static void route_to(App *a, int row, int col)
         count--;
         queued[at] = 0;
         for (int d = 0; d < 8; d++) {
-            if (!can_step(lv, r, c, d)) continue;
+            if (!can_step(lv, r, c, d) || (taken[r][c] >> d & 1)) continue;
             int nr = r + face_step[d][0], nc = c + face_step[d][1], to = (nr * LEVEL_MAX + nc) * 8 + d;
             if ((nr != row || nc != col) && hazard(lv, nr, nc)) continue;
             int k = cost[at] + (int)leg_pixels(face_step[d][0], face_step[d][1]) + turn(at & 7, d) * TURN_COST;
@@ -417,11 +463,11 @@ static int walk(App *a, double dr, double dc, int keys)
         return 1;
     }
     if (dr != 0) {
-        if (fits(lv, a->row + dr, a->col)) { a->row += dr; moved = 1; }
+        if (fits(lv, a->row + dr, a->col) && !crowded(a, a->row + dr, a->col)) { a->row += dr; stand(a); moved = 1; }
         else if (keys && lean(a, dr > 0 ? 1 : -1, 0)) return 1;
     }
     if (dc != 0) {
-        if (fits(lv, a->row, a->col + dc)) { a->col += dc; moved = 1; }
+        if (fits(lv, a->row, a->col + dc) && !crowded(a, a->row, a->col + dc)) { a->col += dc; stand(a); moved = 1; }
         else if (keys && lean(a, 0, dc > 0 ? 1 : -1)) return 1;
     }
     /* The original climbs a ladder as soon as the hero touches it. */
@@ -468,6 +514,107 @@ static int steady_direction(App *a)
     return d;
 }
 
+/* ---- Fighting ---- */
+
+static int facing_to(const App *a, const Creature *c)
+{
+    return leg_facing(c->x - a->world.hx, c->y - a->world.hy);
+}
+
+/* The closest enemy the hero can reach from here, or -1. */
+static int close_enemy(const App *a)
+{
+    const World *w = &a->world;
+    int best = -1, least = 1 << 30;
+    for (int i = 0; i < w->fight.count; i++) {
+        const Creature *c = &w->fight.c[i];
+        if (!(c->flags & C_HOSTILE) || !attack_near(w, i)) continue;
+        int d = abs(c->x - w->hx) + abs(c->y - w->hy) + turn(a->hero.facing, facing_to(a, c)) * 4;
+        if (d < least) { least = d; best = i; }
+    }
+    return best;
+}
+
+/* The hand to fight with: a weapon that is ready, else the one that will be; fists only without a weapon. */
+static int best_hand(const World *w, int button)
+{
+    int found = -1;
+    for (int pass = 0; pass < 2; pass++)
+        for (int h = 0; h < 2; h++) {
+            int act = attack_action(w, h, button), it = w->pack[h ? SLOT_LEFT : SLOT_RIGHT];
+            if (act == 255 || (it >= 0 && act < 100)) continue;
+            int weapon = it >= 0 && act >= 110;
+            if (pass == 0 ? !weapon : found >= 0) continue;
+            if (found < 0 || (w->fight.cool[found] && !w->fight.cool[h])) found = h;
+        }
+    return found;
+}
+
+static void attack(App *a, int hand, int button, int target)
+{
+    if (target < 0 && !a->classic && button < 2) target = close_enemy(a);
+    if (target >= 0) a->hero.facing = a->world.facing = facing_to(a, &a->world.fight.c[target]);
+    if (hero_attack(&a->world, hand, button, target)) a->path_len = 0;
+    settle(a);
+}
+
+/* A bow needs a clear line in one of the eight directions. Returns that facing, or -1. */
+static int clear_shot(App *a, const Creature *c)
+{
+    int ex = c->x - a->world.hx, ey = c->y - a->world.hy, f = facing_to(a, c), n = (abs(ex) > abs(ey) ? abs(ex) : abs(ey)) / 8;
+    if (abs(ex) > 11 && abs(ey) > 11 && abs(abs(ex) - abs(ey)) > 13) return -1;
+    if (n > 40 || !monsters_seen(&a->world, c)) return -1;
+    for (int i = 1; i < n; i++)
+        if (!open_square(lv_of(a), (a->world.hx + 8 + ex * i / n) >> 5, (a->world.hy + 24 + ey * i / n) >> 5)) return -1;
+    return f;
+}
+
+/* Walks up to the chosen creature and keeps hitting it. */
+static void fight_on(App *a, double dt)
+{
+    World *w = &a->world;
+    if (!a->classic && a->target < 0 && !a->path_len && SDL_GetKeyboardState(NULL)[SDL_SCANCODE_SPACE] && w->fight.cool[0] + w->fight.cool[1] < 60) {
+        int t = close_enemy(a), hand = best_hand(w, 0);
+        if (t >= 0 && hand >= 0 && !w->fight.cool[hand]) attack(a, hand, 0, t);
+    }
+    if (a->target < 0) return;
+    Creature *c = &w->fight.c[a->target];
+    if (!c->live || c->hp <= 0 || c->level != w->no || a->classic) { a->target = -1; a->path_len = 0; return; }
+    int hand = best_hand(w, a->target_button), bow = 0;
+    if (hand < 0) hand = best_hand(w, a->target_button = 0);
+    if (hand < 0) { a->target = -1; return; }
+    bow = attack_action(w, hand, a->target_button) / 10 == 12;
+    int shot = bow ? clear_shot(a, c) : -1;
+    if (shot >= 0 || (!bow && attack_near(w, a->target))) {
+        a->path_len = 0;
+        a->hero.facing = w->facing = facing_to(a, c);
+        if (w->fight.cool[hand]) return;
+        if (!hero_attack(w, hand, a->target_button, a->target)) a->target = -1;
+        settle(a);
+        return;
+    }
+    if ((a->chase -= dt) > 0) return;
+    a->chase = 0.25;
+    int row, col;
+    creature_square(c, &row, &col);
+    route_to(a, row, col);
+}
+
+/* The last few steps: straight at the creature. */
+static int close_in(App *a, double pixels)
+{
+    if (a->target < 0 || a->path_len || attack_near(&a->world, a->target)) return 0;
+    const Creature *c = &a->world.fight.c[a->target];
+    double dr, dc;
+    leg_to(a->row, a->col, (c->x - 8) / 32.0, (c->y + 8) / 32.0, &dr, &dc);
+    double px = leg_pixels(dr, dc), k = px > pixels ? pixels / px : 1;
+    if (px < 1 || px > 96) return 0;
+    a->hero.facing = leg_facing(dr, dc);
+    if (!walk(a, dr * k, dc * k, 0)) return 0;
+    a->walked += px * k;
+    return 1;
+}
+
 static void step_hero(App *a, double pixels)
 {
     Hero *h = &a->hero;
@@ -476,6 +623,7 @@ static void step_hero(App *a, double pixels)
     if (keys) {
         a->path_len = 0;
         a->want = USE_NONE;
+        a->target = -1;
         dr = face_step[d][0];
         dc = face_step[d][1];
     }
@@ -509,6 +657,7 @@ static void step_hero(App *a, double pixels)
         a->walked += px * k;
         pixels -= px * k;
     }
+    if (!keys && !busy && close_in(a, pixels)) moved = 1;
     if (moved) { a->idle = 0; h->step = (int)(a->walked / STEP_PIXELS) % 6; }
 
     int row = (int)floor(a->row + 0.5), col = (int)floor(a->col + 0.5);
@@ -530,7 +679,7 @@ static void step_hero(App *a, double pixels)
 }
 
 /* The Swiftness spell. */
-static double swift(const App *a) { return a->world.magic.timer[T_SWIFT] ? 1.5 : 1; }
+static double swift(const App *a) { return a->world.magic.timer[T_SWIFT] ? 2 : 1; }
 
 /* Keeps the hero away from the edges of the view, as the original did. */
 static void follow(App *a, double wx, double wy)
@@ -557,12 +706,24 @@ static void classic_tick(App *a)
 
 static void slide_keys(App *a, double dt);
 
+static int in_danger(const App *a)
+{
+    for (int i = 0; i < a->world.fight.count; i++) {
+        const Creature *c = &a->world.fight.c[i];
+        if ((c->flags & C_HOSTILE) && c->hp > 0 && monsters_seen(&a->world, c)) return 1;
+    }
+    return 0;
+}
+
 static void update(App *a, double dt)
 {
     Hero *h = &a->hero;
     a->toast_left -= dt;
     slide_keys(a, dt);
-    if (a->menu_open || a->memo_open) return;
+    if (a->menu_open || a->memo_open || a->page[0] || a->map_open || a->world.fight.dead) return;
+    if (a->world.fight.swing_for && a->classic) a->beat = fmin(a->beat, 0); /* the original stands still to strike */
+    stand(a);
+    fight_on(a, dt);
     a->world.facing = h->facing;
     a->idle += dt;
     a->beat += dt * TICK_RATE;
@@ -574,8 +735,13 @@ static void update(App *a, double dt)
         step_hero(a, STEP_PIXELS * TICK_RATE * dt * (a->can_run && (SDL_GetModState() & KMOD_SHIFT) ? RUN_FACTOR : 1) * swift(a));
         if (a->idle > 0.12) h->step = 1;
     }
-    for (a->gate_beat += dt * TICK_RATE; a->gate_beat >= 1; a->gate_beat -= 1) world_tick(&a->world);
+    for (a->gate_beat += dt * TICK_RATE; a->gate_beat >= 1; a->gate_beat -= 1) { world_tick(&a->world); if (a->world.moved || a->world.fight.dead) break; }
     settle(a);
+    a->since_save += dt;
+    if (!a->classic && a->since_save > 120 && a->world.magic.health * 2 > a->world.magic.health_max && !in_danger(a)) {
+        a->since_save = 0;
+        save_game(a, "auto.sav");
+    }
     double wx = (a->col - a->row) * 32, wy = (a->col + a->row) * 16;
     h->dx = (int)floor(wx + 0.5) - square_x(h->row, h->col);
     h->dy = (int)floor(wy + 0.5) - square_y(h->row, h->col);
@@ -680,11 +846,46 @@ static int nearest(App *a, int *row, int *col)
     return found;
 }
 
+/* The living creature or person under the mouse, or -1. */
+static int pick_creature(App *a)
+{
+    double cx, cy;
+    int best = -1, low = -(1 << 30);
+    camera(a, &cx, &cy);
+    double x = (double)(a->mx - a->view_x) / a->zoom + cx, y = (double)(a->my - a->view_y) / a->zoom + cy;
+    for (int i = 0; i < a->world.fight.count; i++) {
+        const Creature *c = &a->world.fight.c[i];
+        if (!monsters_seen(&a->world, c) || c->hp <= 0) continue;
+        int sx = c->y - c->x + 16, sy = (c->x + c->y) / 2;
+        if (x < sx + 5 || x >= sx + 27 || y < sy || y >= sy + 34 || sy < low) continue;
+        low = sy;
+        best = i;
+    }
+    return best;
+}
+
+/* Modern: a click on somebody. 1 if there was somebody. */
+static int click_creature(App *a, int button)
+{
+    int i = a->classic ? -1 : pick_creature(a);
+    if (i < 0) return 0;
+    a->want = USE_NONE;
+    if (creature_person(&a->world, &a->world.fight.c[i])) { toast(a, "Talking isn't in this version yet."); return 1; }
+    a->target = i;
+    a->target_button = button;
+    a->path_len = 0;
+    a->chase = 0;
+    return 1;
+}
+
 /* Left click on the dungeon. */
 static void click(App *a, int first)
 {
-    int r, c, k = first ? pick(a, &r, &c) : USE_NONE;
+    int r, c;
+    if (first && click_creature(a, 0)) { a->hold = 1e9; return; }
+    int k = first ? pick(a, &r, &c) : USE_NONE;
     a->want = USE_NONE;
+    a->target = -1;
     if (k) {
         a->hold = 1e9; /* holding the button does not repeat a use */
         if (in_reach(a, r, c)) { a->path_len = 0; use(a, r, c); return; }
@@ -785,11 +986,17 @@ static void slide_keys(App *a, double dt)
     else a->lift += a->lift_to > a->lift ? step : -step;
 }
 
+/* Short messages go along the top of the panel, as in the original; long ones need a box. */
+static int fits_strip(const App *a)
+{
+    return !a->map_open && hud_text_width(&a->hud, a->toast) < 300;
+}
+
 static void draw_panel(App *a)
 {
     int x, y, s = panel_at(a, &x, &y), pitch;
     void *px;
-    const char *say = a->classic && a->toast_left > 0 && hud_text_width(&a->hud, a->toast) < 300 ? a->toast : NULL;
+    const char *say = a->toast_left > 0 && fits_strip(a) ? a->toast : NULL;
     hud_draw(&a->hud, &a->world, slot_at(a), a->drag, say);
     if (SDL_LockTexture(a->panel, NULL, &px, &pitch) == 0) {
         for (int r = 0; r < PANEL_H; r++)
@@ -979,6 +1186,10 @@ static void cast(App *a, int cls)
     int held = magic_held(&a->world, cls);
     if (!held && !a->classic) { memo_open(a); return; }
     if (cls * 10 + a->world.magic.chosen[cls] == SPELL_KANO) aim_kano(a);
+    if (!a->classic && cls == WIZARDRY) { /* toward the enemy being fought or pointed at */
+        int t = a->target >= 0 ? a->target : pick_creature(a);
+        if (t >= 0 && !creature_person(&a->world, &a->world.fight.c[t])) a->hero.facing = a->world.facing = facing_to(a, &a->world.fight.c[t]);
+    }
     magic_cast(&a->world, cls);
     settle(a);
 }
@@ -1169,6 +1380,120 @@ static void draw_magic(App *a, int cx, int cy)
     }
 }
 
+/* What the hero wears and holds. CODE.2 1f74:33c1 */
+static int look(const World *w, int slot, int bare)
+{
+    return w->pack[slot] < 0 ? bare : object_info(w->game, w->item[w->pack[slot]].type)[OB_FLAGS] & 0x7F;
+}
+
+static void dress(App *a)
+{
+    const World *w = &a->world;
+    a->hero.body = look(w, SLOT_BODY, BARE_BODY);
+    a->hero.helm = look(w, SLOT_HEAD, BARE_HEAD);
+    a->hero.held[0] = look(w, SLOT_RIGHT, 0);
+    a->hero.held[1] = look(w, SLOT_LEFT, 0);
+}
+
+static int gather(App *a, Actor *to, int max)
+{
+    const World *w = &a->world;
+    const Level *lv = lv_of(a);
+    int n = 0;
+    for (int pass = 0; pass < 2; pass++) /* bodies go under everyone else */
+        for (int i = 0; i < w->fight.count && n < max; i++) {
+            const Creature *c = &w->fight.c[i];
+            int r, k;
+            if (!c->live || c->level != w->no || (c->hp <= 0) == pass) continue;
+            creature_square(c, &r, &k);
+            if (r < 0 || k < 0 || r >= lv->h || k >= lv->w || !lv->seen[r][k]) continue;
+            to[n++] = (Actor){ c->y - c->x + 16, (c->x + c->y) / 2, a->game.art_npc + creature_info(w, c->id)[7], c->frame, r, k };
+        }
+    return n;
+}
+
+/* CODE.2 0048:362b: a star with the damage in it. */
+static void hit_star(App *a, int x, int y, int damage, int up)
+{
+    char s[8] = "miss"; /* Modern only: the original shows nothing over a miss */
+    if (!damage && a->classic) return;
+    if (damage) {
+        snprintf(s, sizeof s, "%d", damage);
+        draw_image(&a->scr, &a->game, 2, 11, x + 8, y + 4);
+    }
+    hud_text_on(&a->hud, &a->scr, x + 8 + (16 - hud_text_width(&a->hud, s)) / 2, damage ? y + 8 : y - up, s);
+}
+
+static void draw_fight(App *a, int cx, int cy)
+{
+    const World *w = &a->world;
+    int px, py, over = a->classic || panel_mouse(a, &px, &py) ? -1 : pick_creature(a);
+    int tag = 14 + (int)(30 * a->ui.scale / a->zoom); /* clear of the name */
+    for (int i = 0; i < MISSILES_MAX; i++) {
+        const Missile *m = &w->fight.m[i];
+        const Image *im = m->live ? game_image(&a->game, m->art) : NULL;
+        if (im) draw_image(&a->scr, &a->game, m->art, im->frames >= 8 ? m->frame : 0, m->y - m->x + 16 - im->w / 2 - cx, (m->x + m->y) / 2 + 2 - im->h / 2 - cy);
+    }
+    for (int i = 0; i < w->fight.count; i++) {
+        const Creature *c = &w->fight.c[i];
+        if (c->shown_for && monsters_seen(w, c)) hit_star(a, c->y - c->x + 16 - cx, (c->x + c->y) / 2 - cy, c->shown, i == over || (over < 0 && i == a->target) ? tag : 13);
+    }
+    if (w->fight.shown_for) hit_star(a, square_x(a->hero.row, a->hero.col) + a->hero.dx - cx, square_y(a->hero.row, a->hero.col) + a->hero.dy - cy, w->fight.shown, 13);
+}
+
+/* Modern: names and health over heads. */
+static void draw_names(App *a)
+{
+    double cx, cy;
+    int px, py, over = panel_mouse(a, &px, &py) || a->drag >= 0 ? -1 : pick_creature(a);
+    camera(a, &cx, &cy);
+    float z = (float)a->zoom, k = a->ui.scale;
+    for (int i = 0; i < a->world.fight.count; i++) {
+        const Creature *c = &a->world.fight.c[i];
+        if (!monsters_seen(&a->world, c) || c->hp <= 0) continue;
+        int person = creature_person(&a->world, c), chosen = i == a->target || i == over;
+        if (!chosen && (person || c->hp >= c->hp_max)) continue;
+        float x = (float)(c->y - c->x + 32 - cx) * z + a->view_x, y = (float)((c->x + c->y) / 2 - cy - 3) * z + a->view_y;
+        if (!person) {
+            SDL_FRect b = { x - 11 * z, y, 22 * z, 2 * z };
+            SDL_SetRenderDrawColor(a->ren, 12, 8, 10, 255);
+            SDL_RenderFillRectF(a->ren, &(SDL_FRect){ b.x - 1, b.y - 1, b.w + 2, b.h + 2 });
+            SDL_SetRenderDrawColor(a->ren, 200, 44, 40, 255);
+            b.w = b.w * c->hp / c->hp_max;
+            SDL_RenderFillRectF(a->ren, &b);
+        }
+        if (!chosen || (over >= 0 && i != over)) continue; /* one name at a time */
+        char name[80];
+        creature_name(&a->world, c, name, sizeof name);
+        float w = ui_width(&a->ui, name, 16) + 14 * k;
+        SDL_FRect t = { x - w / 2, y - 30 * k, w, 24 * k };
+        ui_box(&a->ui, t, panel, i == a->target ? gold : edge);
+        ui_text(&a->ui, t.x + 7 * k, t.y + 3 * k, 16, ink, name);
+    }
+}
+
+/* part 0: the box, 1: its button */
+static SDL_FRect death_box(App *a, int part)
+{
+    int rw, rh;
+    SDL_GetRendererOutputSize(a->ren, &rw, &rh);
+    float k = a->ui.scale, w = 420 * k, h = 170 * k;
+    SDL_FRect b = { (rw - w) / 2, (rh - h) / 2 - 30 * k, w, h };
+    return part ? (SDL_FRect){ b.x + 80 * k, b.y + 104 * k, w - 160 * k, 44 * k } : b;
+}
+
+static void draw_death(App *a)
+{
+    static const char *const line[3] = { "You have been slain", "You can go back to your last save.", "Load last save" };
+    float k = a->ui.scale;
+    SDL_FRect b = death_box(a, 0), q = death_box(a, 1);
+    ui_box(&a->ui, b, panel, edge);
+    ui_text(&a->ui, b.x + (b.w - ui_width(&a->ui, line[0], 28)) / 2, b.y + 18 * k, 28, gold, line[0]);
+    ui_text(&a->ui, b.x + (b.w - ui_width(&a->ui, line[1], 18)) / 2, b.y + 62 * k, 18, ink, line[1]);
+    ui_box(&a->ui, q, lit, gold);
+    ui_text(&a->ui, q.x + (q.w - ui_width(&a->ui, line[2], 20)) / 2, q.y + 10 * k, 20, ink, line[2]);
+}
+
 static void draw(App *a)
 {
     int pitch;
@@ -1178,8 +1503,14 @@ static void draw(App *a)
     if (!a->tex) return;
     camera(a, &cx, &cy);
     if (a->trace) printf("%.3f %.3f %d %d %.3f %.3f\n", (a->col - a->row) * 32, (a->col + a->row) * 16, a->hero.facing, a->hero.step, cx, cy);
-    draw_level(&a->scr, &a->game, lv_of(a), &a->hero, (int)floor(cx), (int)floor(cy), floor_items, &a->world);
+    Actor actors[128];
+    int walking = a->hero.step, count = gather(a, actors, 128);
+    dress(a);
+    if (a->world.fight.swing_for) a->hero.step = 6 + a->world.fight.swing;
+    draw_level(&a->scr, &a->game, lv_of(a), a->world.fight.dead ? NULL : &a->hero, actors, count, (int)floor(cx), (int)floor(cy), floor_items, &a->world);
+    a->hero.step = walking;
     draw_magic(a, (int)floor(cx), (int)floor(cy));
+    draw_fight(a, (int)floor(cx), (int)floor(cy));
     if (SDL_LockTexture(a->tex, NULL, &px, &pitch) == 0) {
         for (int y = 0; y < a->scr.h; y++) {
             uint32_t *d = (uint32_t *)((char *)px + y * pitch);
@@ -1197,17 +1528,41 @@ static void draw(App *a)
     SDL_RenderSetClipRect(a->ren, &view);
     SDL_RenderCopy(a->ren, a->tex, NULL, &to);
     SDL_RenderSetClipRect(a->ren, NULL);
-    if (!a->classic && !a->map_open && !a->menu_open && !a->memo_open && !a->page[0]) draw_labels(a);
+    if (!a->classic && !a->map_open && !a->menu_open && !a->memo_open && !a->page[0]) { draw_labels(a); draw_names(a); }
     if (a->map_open) draw_map(a);
     else draw_panel(a);
     if (!a->map_open && !a->menu_open) { draw_slot_label(a); draw_carried(a); }
     if (a->memo_open) draw_memo(a);
     if (a->page[0]) draw_note(a, a->page, 1);
-    else if (a->toast_left > 0 && !(a->memo_open && !a->classic) && (!a->classic || hud_text_width(&a->hud, a->toast) >= 300)) draw_note(a, a->toast, 0);
+    else if (a->toast_left > 0 && !(a->memo_open && !a->classic) && !fits_strip(a)) draw_note(a, a->toast, 0);
+    if (a->world.fight.dead) draw_death(a);
     if (a->menu_open) draw_menu(a);
 }
 
 /* ---- Input ---- */
+
+/* The gold buttons: three for each hand. */
+static void press_attack(App *a, int hand, int button)
+{
+    int slot = hand ? SLOT_LEFT : SLOT_RIGHT, it = a->world.pack[slot];
+    if (button == 0 && it >= 0 && item_usable(&a->world, it)) use_item(a, slot);
+    else attack(a, hand, button > 2 ? 2 : button, -1);
+}
+
+/* After death: the newest save, or a new game. */
+static void come_back(App *a)
+{
+    char p[2][1200];
+    time_t when[2] = { 0, 0 };
+    static const char *const name[2] = { "auto.sav", "quick.sav" };
+    for (int i = 0; i < 2; i++) {
+        struct stat st;
+        config_file(p[i], sizeof p[i], name[i]);
+        if (!stat(p[i], &st)) when[i] = st.st_mtime;
+    }
+    int first = when[1] > when[0];
+    if ((!when[first] || load_game(a, name[first])) && (!when[!first] || load_game(a, name[!first])) && new_game(a)) a->quit = 1;
+}
 
 static void on_key(App *a, SDL_Keysym k)
 {
@@ -1220,6 +1575,7 @@ static void on_key(App *a, SDL_Keysym k)
         else if (k.sym == SDLK_RETURN || k.sym == SDLK_SPACE || k.sym == SDLK_e) menu_do(a, a->menu_at);
         return;
     }
+    if (a->world.fight.dead) { if (k.sym == SDLK_ESCAPE) { a->menu_open = 1; a->menu_at = 0; } else if (k.sym == SDLK_RETURN || k.sym == SDLK_SPACE || k.sym == SDLK_F9) come_back(a); return; }
     if (a->page[0]) { a->page[0] = 0; return; }
     if (a->memo_open) { memo_key(a, k.sym); return; }
     if (k.sym >= SDLK_F1 && k.sym <= SDLK_F4) {
@@ -1240,7 +1596,11 @@ static void on_key(App *a, SDL_Keysym k)
     case SDLK_i: slide(a, a->lift_to > 64 ? 0 : PANEL_H); break;
     case SDLK_o: case SDLK_p: a->menu_open = 1; a->menu_at = 0; a->path_len = 0; break; /* the original's options and pause */
     case SDLK_t: world_take(&a->world, a->hero.row, a->hero.col, -1); settle(a); break;
+    case SDLK_1: case SDLK_2: case SDLK_3: case SDLK_4: case SDLK_5: case SDLK_6:
+        press_attack(a, k.sym >= SDLK_4, (k.sym - SDLK_1) % 3);
+        break;
     case SDLK_e: case SDLK_SPACE: case SDLK_RETURN:
+        if (k.sym == SDLK_SPACE && !a->classic && close_enemy(a) >= 0) break; /* fight_on() strikes while it is held */
         if (!a->map_open && nearest(a, &r, &c)) { a->path_len = 0; use(a, r, c); }
         break;
     case SDLK_F5: quick_save(a); break;
@@ -1255,6 +1615,7 @@ static void on_button(App *a, int button)
         a->hold = 1e9;
         return;
     }
+    if (a->world.fight.dead) { a->hold = 1e9; if (inside(a, death_box(a, 1))) come_back(a); return; }
     if (a->page[0]) { a->page[0] = 0; a->hold = 1e9; return; }
     if (a->memo_open) {
         a->hold = 1e9;
@@ -1287,16 +1648,15 @@ static void on_button(App *a, int button)
         else if (hit == HUD_FACE) slide(a, a->lift_to > 64 ? 0 : PANEL_H);
         else if (hit == HUD_BAR && button == SDL_BUTTON_LEFT) { a->sliding = 1; a->slide_from = a->my; a->slide_was = a->lift; }
         else if (hit == HUD_ATTACK) {
-            int hand = py < 44 ? SLOT_RIGHT : SLOT_LEFT;
-            if (w->pack[hand] >= 0 && item_usable(w, w->pack[hand])) use_item(a, hand);
-            else toast(a, "Fighting isn't in this version yet.");
-        } else if (hit == HUD_STATS) a->hud.skills = !a->hud.skills;
+            press_attack(a, py >= 44, (px - 187) / 25);
+        } else if (hit == HUD_STATS) a->hud.page = (a->hud.page + 1) % 3;
         else if (hit >= HUD_SPELL && hit < HUD_SPELL + CLASSES) {
             if (button == SDL_BUTTON_RIGHT) { magic_cycle(w, hit - HUD_SPELL); settle(a); }
             else if (button == SDL_BUTTON_LEFT) cast(a, hit - HUD_SPELL);
         }
         return;
     }
+    if (button == SDL_BUTTON_RIGHT) { click_creature(a, 1); return; }
     if (button != SDL_BUTTON_LEFT) return;
     a->hold = 0.25;
     click(a, 1);
@@ -1319,7 +1679,7 @@ int main(int argc, char **argv)
     const char *shot = NULL;
     int force_classic = 0; /* testing */
     int frames = 0, at[3] = { -1, 0, 0 };
-    a.drag = a.slant = -1;
+    a.drag = a.slant = a.target = -1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--shot") && i + 1 < argc) { shot = argv[++i]; frames = 30; }
         else if (!strcmp(argv[i], "--trace")) a.trace = 1;

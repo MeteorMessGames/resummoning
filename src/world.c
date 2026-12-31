@@ -16,6 +16,22 @@ const uint8_t *object_info(const Game *g, int type)
 
 static const uint8_t *info(const World *w, int item) { return object_info(w->game, w->item[item].type); }
 
+/* A TEXT message with one or two %d. */
+void rules_numbers(World *w, uint32_t id, int a, int b)
+{
+    char *t = text_load(&w->game->text, id), out[sizeof w->say];
+    size_t n = 0;
+    int k = 0;
+    for (const char *p = t ? t : ""; *p && n + 12 < sizeof out;) {
+        if (p[0] != '%' || p[1] != 'd') { out[n++] = *p++; continue; }
+        n += (size_t)snprintf(out + n, sizeof out - n, "%d", k++ ? b : a);
+        p += 2;
+    }
+    out[n] = 0;
+    if (t) snprintf(w->say, sizeof w->say, "%s", out);
+    free(t);
+}
+
 void rules_say(World *w, const char *s) { snprintf(w->say, sizeof w->say, "%s", s); }
 
 /* A TEXT message with at most one %s or %q, filled in with a name. */
@@ -68,7 +84,7 @@ int rules_new_item(World *w, int type)
     }
     for (int i = 0; i < ITEMS_MAX; i++)
         if (!w->item[i].used) {
-            w->item[i] = (Item){ (uint8_t)type, 1, object_info(w->game, type)[OB_CHARGES], -1, -1 };
+            w->item[i] = (Item){ (uint8_t)type, 1, item_wear(w, type), -1, -1 };
             return i;
         }
     return -1;
@@ -148,6 +164,7 @@ int world_open(World *w, Game *g)
         }
     }
     magic_start(w);
+    monsters_start(w, 1);
     magic_give_kano(w, 0);
     return 0;
 }
@@ -163,16 +180,21 @@ Level *world_level(World *w) { return w->levels[w->no]; }
 
 static void leave(World *w) { weigh(w, w->row, w->col, -HERO_WEIGHT); }
 
+/* The hero stands in the middle of their square. */
+static void centre(World *w) { w->hx = w->row * 32 + 8; w->hy = w->col * 32 - 8; }
+
 void world_go(World *w, int level, int row, int col)
 {
     if (level < 0 || level >= w->count) return;
     Level *to = w->levels[level];
     if (row < 0 || col < 0 || row >= to->h || col >= to->w) return;
+    if (level != w->no) monsters_leave(w);
     w->moved = level == w->no ? 1 : 2;
     memset(w->magic.bolt, 0, sizeof w->magic.bolt);
     w->no = level;
     w->row = row;
     w->col = col;
+    centre(w);
     w->dirty = 1;
 }
 
@@ -202,6 +224,18 @@ static int open_portal(const Level *lv, int row, int col)
 
 static int inside(const Level *lv, int row, int col) { return row >= 0 && col >= 0 && row < lv->h && col < lv->w; }
 
+int rules_portal(World *w, int *row, int *col)
+{
+    Level *lv = world_level(w);
+    int r = *row, c = *col;
+    if (!inside(lv, r, c) || !open_portal(lv, r, c)) return 0;
+    portal_step(lv, &lv->sq[r][c], &r, &c);
+    if (!inside(lv, r, c) || !level_walkable(lv, r, c)) return 0;
+    *row = r;
+    *col = c;
+    return 1;
+}
+
 /* Things that happen to a hero standing on (row, col). */
 static void arrive(World *w)
 {
@@ -217,6 +251,7 @@ static void arrive(World *w)
         leave(w);
         w->row = r;
         w->col = c;
+        centre(w);
         w->moved = w->moved == 2 ? 2 : 1;
         w->dirty = 1;
         weigh(w, r, c, HERO_WEIGHT);
@@ -229,6 +264,7 @@ void world_enter(World *w, int row, int col)
     leave(w);
     w->row = row;
     w->col = col;
+    centre(w);
     weigh(w, row, col, HERO_WEIGHT);
     arrive(w);
 }
@@ -332,6 +368,7 @@ static void run_script(World *w, int n)
 void world_tick(World *w)
 {
     magic_tick(w);
+    monsters_tick(w);
     Level *lv = world_level(w);
     for (int i = 0; i < lv->gate_count; i++) {
         Gate *g = &lv->gates[i];
@@ -343,8 +380,8 @@ void world_tick(World *w)
             if (k == 4) g->state &= (uint8_t)~0x10; else k++;
             *t = k > 1 ? 0x1B : 0x16;
         } else {
-            /* A gate does not close on the hero. */
-            if (k <= 3 && ((w->row == g->row && w->col == g->col) || world_blocked(w, g->row, g->col))) { g->state |= 8; continue; }
+            /* A gate does not close on anyone. */
+            if (k <= 3 && ((w->row == g->row && w->col == g->col) || world_blocked(w, g->row, g->col) || monsters_on(w, g->row, g->col))) { g->state |= 8; continue; }
             if (k == 0) g->state &= (uint8_t)~0x10; else k--;
             if (k < 3) *t = g->state & 0x40 ? 0x11 : 0x10;
         }
@@ -542,7 +579,8 @@ int world_pack_into(World *w, int slot, int box)
 
 /* The save is this build's own structures, guarded by their size and a checksum. */
 typedef struct { char magic[8]; uint32_t level_size, item_size, count, no, row, col, seed, sum; } SaveHead;
-static const char save_magic[8] = "RESUM03", save_magic2[8] = "RESUM02", /* 02 had no spells */
+static const char save_magic[8] = "RESUM04", save_magic3[8] = "RESUM03", /* 03 had no creatures */
+                  save_magic2[8] = "RESUM02", /* 02 had no spells */
                   save_magic1[8] = "RESUM01"; /* 01 had no figure either: all 48 slots were shelves */
 
 static uint32_t mix(uint32_t h, const void *p, size_t n)
@@ -568,9 +606,9 @@ int world_save(const World *w, const char *path)
     if (!f) { free(l); return -1; }
     SaveHead h = { "", sizeof(Level), sizeof(Item), (uint32_t)w->count, (uint32_t)w->no, (uint32_t)w->row, (uint32_t)w->col, w->seed, 2166136261u };
     memcpy(h.magic, save_magic, 8);
-    h.sum = mix(mix(mix(h.sum, w->item, sizeof w->item), w->pack, sizeof w->pack), &w->magic, sizeof w->magic);
+    h.sum = mix(mix(mix(mix(h.sum, w->item, sizeof w->item), w->pack, sizeof w->pack), &w->magic, sizeof w->magic), &w->fight, sizeof w->fight);
     int ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(w->item, sizeof w->item, 1, f) == 1 && fwrite(w->pack, sizeof w->pack, 1, f) == 1 &&
-             fwrite(&w->magic, sizeof w->magic, 1, f) == 1;
+             fwrite(&w->magic, sizeof w->magic, 1, f) == 1 && fwrite(&w->fight, sizeof w->fight, 1, f) == 1;
     for (int i = 0; i < w->count && ok; i++) {
         strip(l, w->levels[i]);
         h.sum = mix(h.sum, l, sizeof *l);
@@ -591,14 +629,19 @@ int world_load(World *w, const char *path)
     SaveHead h;
     uint32_t sum = 2166136261u;
     World *n = calloc(1, sizeof *n);
-    int ok = n && fread(&h, sizeof h, 1, f) == 1 && (!memcmp(h.magic, save_magic, 8) || !memcmp(h.magic, save_magic2, 8) || !memcmp(h.magic, save_magic1, 8)) && h.level_size == sizeof(Level) &&
+    int ok = n && fread(&h, sizeof h, 1, f) == 1, version = 0;
+    if (ok) version = !memcmp(h.magic, save_magic, 8) ? 4 : !memcmp(h.magic, save_magic3, 8) ? 3 : !memcmp(h.magic, save_magic2, 8) ? 2 : !memcmp(h.magic, save_magic1, 8);
+    ok = ok && version && h.level_size == sizeof(Level) &&
              h.item_size == sizeof(Item) && h.count == (uint32_t)w->count && h.no < h.count &&
              fread(n->item, sizeof n->item, 1, f) == 1 && fread(n->pack, sizeof n->pack, 1, f) == 1;
-    int spells = ok && !memcmp(h.magic, save_magic, 8);
     if (ok) sum = mix(mix(sum, n->item, sizeof n->item), n->pack, sizeof n->pack);
-    if (spells) {
+    if (ok && version >= 3) {
         ok = fread(&n->magic, sizeof n->magic, 1, f) == 1;
         sum = mix(sum, &n->magic, sizeof n->magic);
+    }
+    if (ok && version >= 4) {
+        ok = fread(&n->fight, sizeof n->fight, 1, f) == 1 && n->fight.count >= 0 && n->fight.count <= CREATURES_MAX;
+        sum = mix(sum, &n->fight, sizeof n->fight);
     }
     for (int i = 0; ok && i < w->count; i++) {
         Level *l = n->levels[i] = malloc(sizeof *l);
@@ -620,14 +663,19 @@ int world_load(World *w, const char *path)
     n->col = (int)h.col;
     n->seed = h.seed;
     n->small_pack = 0;
-    for (int i = SLOT_HEAD; i < SLOT_MORE && !memcmp(h.magic, save_magic1, 8); i++) {
+    for (int i = SLOT_HEAD; i < SLOT_MORE && version == 1; i++) {
         if (n->pack[i] < 0) continue;
         int item = n->pack[i], room = rules_free_slot(n);
         n->pack[i] = -1;
         if (room >= 0) n->pack[room] = (int16_t)item;
         else append(n, &n->levels[n->no]->sq[n->row][n->col].items, item);
     }
-    if (!spells) { magic_start(n); magic_give_kano(n, 1); }
+    if (version < 3) { magic_start(n); magic_give_kano(n, 1); }
+    if (version < 4) { /* their belongings are on the floor already, or taken */
+        monsters_start(n, 0);
+        for (int i = 0; i < ITEMS_MAX; i++) if (n->item[i].used) n->item[i].charges = item_wear(n, n->item[i].type);
+    }
+    centre(n);
     n->small_pack = w->small_pack;
     n->facing = w->facing;
     n->moved = 2;

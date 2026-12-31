@@ -4,6 +4,7 @@
 #define WORLD_H
 #include "game.h"
 #include "magic.h"
+#include "monsters.h"
 
 enum { LEVELS_MAX = 64, ITEMS_MAX = 6000, PACK_MAX = 48, HERO_WEIGHT = 100 };
 
@@ -26,7 +27,9 @@ typedef struct World {
     int small_pack;              /* the original's 20 shelves only */
     int shelf_page;              /* which 20 shelves show */
     int facing;                  /* which way the hero looks, 0-7 */
+    int hx, hy;                  /* the hero's exact place, as in Creature */
     Magic magic;
+    Fight fight;
     int moved;                   /* the rules moved the hero: 1 same level, 2 new level */
     int dirty;                   /* walls or gates changed: light the level again */
     char say[512];               /* message for the player; empty when read */

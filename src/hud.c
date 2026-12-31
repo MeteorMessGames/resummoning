@@ -61,6 +61,18 @@ static void text(Hud *h, int x, int y, const char *s)
     for (; *s; s++) { put(h, &h->font, glyph(*s), x, y); x += h->width[glyph(*s)]; }
 }
 
+void hud_text_on(const Hud *h, Screen *s, int x, int y, const char *t)
+{
+    for (; *t; t++) {
+        for (int r = 0; r < tall(&h->font); r++)
+            for (int c = 0; c < h->font.w; c++) {
+                int p = pixel(&h->font, glyph(*t), c, r);
+                if (p >= 0 && x + c >= 0 && y + r >= 0 && x + c < s->w && y + r < s->h) s->px[(y + r) * s->w + x + c] = (uint8_t)p;
+            }
+        x += h->width[glyph(*t)];
+    }
+}
+
 /* CODE.2 1f74:62ca: diagonal streaks. */
 static void marble(Hud *h, const Game *g, int y, int x, int rows, int cols, int base)
 {
@@ -145,11 +157,13 @@ static void attack_buttons(Hud *h, World *w)
         int it = w->pack[hand ? SLOT_LEFT : SLOT_RIGHT], y = 23 + 26 * hand;
         const uint8_t *o = it >= 0 ? object_info(w->game, w->item[it].type) : NULL;
         for (int i = 0; i < 3; i++) {
-            int x = 187 + 25 * i, act = !o ? (i ? 255 : 8) : i == 2 ? 0 : o[4 + i];
+            int x = 187 + 25 * i, act = !o ? (i ? 255 : 8) : attack_action(w, hand, i);
             put(h, game_image(w->game, ART_GOLD_BUTTON), 0, x, 18 + 26 * hand);
             if (act >= 100 && act != 255) act = (act - 100) / 10 + 1; /* CODE.2 1f74:4c30 */
             if (!o && !i) put(h, game_image(w->game, ART_FIST), !hand, x + 4, y);
             if (act != 255) put(h, game_image(w->game, ART_ATTACK), act, x + 4, y);
+            if (w->fight.cool[hand] && act != 255) /* not ready yet: every other dot goes dark */
+                for (int r = 0; r < 24; r++) for (int c = (r + 1) & 1; c < 24; c += 2) dot(h, x + c, 18 + 26 * hand + r, 0);
         }
     }
 }
@@ -181,9 +195,11 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
     put(h, game_image(gm, ART_PANEL), 0, 0, 0);
     put(h, game_image(gm, g->art_portrait + HERO_PORTRAIT), 0, 2, 18);
     put(h, game_image(gm, ART_HILTS), 0, 52, 18);
-    put(h, game_image(gm, ART_BLADE), 0, 57, 26);
     put(h, game_image(gm, ART_HILTS), 1, 89, 18);
     const Magic *m = &w->magic;
+    int bled = m->health_max > 0 ? 40 - (m->health * 40 + m->health_max - 1) / m->health_max : 40;
+    put_rows(h, game_image(gm, ART_BLADE + 1), 57, 26, 40 - bled, 40);
+    put_rows(h, game_image(gm, ART_BLADE), 57, 26, 0, 40 - bled);
     int gone = m->points_max > 0 ? 40 - (m->points * 40 + m->points_max - 1) / m->points_max : 40;
     put_rows(h, game_image(gm, ART_STAFF + 1), 92, 26, 0, gone); /* spent */
     put_rows(h, game_image(gm, ART_STAFF), 92, 26, gone, 40);
@@ -202,15 +218,16 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
     put(h, game_image(gm, ART_GREEN_GEM), 0, 186, 72);
     marble(h, g, 80, 194, 40, 108, 0x70);
     static const char *const attribute[6] = { "st:", "ag:", "en:", "ac:", "tl:", "pw:" };
-    for (int i = 0; i < 6 && !h->skills; i++) {
+    for (int i = 0; i < 6 && h->page == 0; i++) {
         snprintf(s, sizeof s, "%d", m->attribute[i]);
         text(h, 198 + 54 * (i / 3), 87 + 10 * (i % 3), attribute[i]);
         text(h, 228 + 54 * (i / 3), 87 + 10 * (i % 3), s);
     }
-    for (int i = 0; i < CLASSES && h->skills; i++) {
-        char t[60];
-        snprintf(s, sizeof s, "%s: %d", message(w, 0x2A + i, t, sizeof t), m->skill[i]);
-        text(h, 198, 82 + 9 * i, s);
+    static const char *const arms[WEAPONS] = { "Blades", "Axes", "Spears", "Bows" };
+    for (int i = 0; i < 4 && h->page > 0; i++) {
+        text(h, 198, 82 + 9 * i, h->page == 1 ? message(w, 0x2A + i, s, sizeof s) : arms[i]);
+        snprintf(s, sizeof s, "%d", h->page == 1 ? m->skill[i] : w->fight.skill[i]);
+        text(h, 284, 82 + 9 * i, s);
     }
     put(h, game_image(gm, ART_BLUE_GEM), 0, 102, 128);
     marble(h, g, 136, 110, 56, 192, 0x80);
@@ -218,13 +235,17 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
     if (over >= 0 && over < PACK_MAX && w->pack[over] >= 0) describe(h, w, over);
     else {
         put(h, game_image(gm, ART_CREST), 0, 228, 139);
-        text(h, 118, 148, message(w, TEXT_LEVEL, s, sizeof s));
+        text(h, 118, 148, message(w, TEXT_LEVEL + (w->fight.level > 12 ? 11 : w->fight.level - 1), s, sizeof s));
         kilograms(load, s, sizeof s);
         text(h, 118, 158, s);
         snprintf(s, sizeof s, "EXP: %d", (int)m->exp);
         text(h, 209, 184, s);
         snprintf(s, sizeof s, "Magic: %d/%d", (int)m->points, (int)m->points_max);
         text(h, 118, 168, s);
+        snprintf(s, sizeof s, "Health: %d/%d%s", (int)m->health, (int)m->health_max, w->fight.poisoned ? " poisoned" : "");
+        text(h, 118, 176, s);
+        snprintf(s, sizeof s, "Armour: %d", hero_armour(w));
+        text(h, 118, 184, s);
     }
     put(h, game_image(gm, ART_DISK), 0, 284, 139);
     if (say && *say) text(h, 5, 4, say);

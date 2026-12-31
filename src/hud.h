@@ -9,7 +9,7 @@ typedef struct {
     Image font;
     uint8_t width[128];
     uint8_t px[PANEL_W * PANEL_H];
-    int skills;                 /* the green gem shows spell skills */
+    int page;                   /* the green gem: 0 attributes, 1 magic skills, 2 weapon skills */
 } Hud;
 
 int hud_open(Hud *h, const Game *g);
@@ -17,6 +17,7 @@ void hud_close(Hud *h);
 /* over: slot to describe, or -1. held: slot being carried, not drawn in place, or -1. */
 void hud_draw(Hud *h, World *w, int over, int held, const char *message);
 int hud_text_width(const Hud *h, const char *s);
+void hud_text_on(const Hud *h, Screen *s, int x, int y, const char *text); /* the game's lettering on the dungeon view */
 
 enum { HUD_NONE = -1, HUD_DOLL = 100, HUD_DISK, HUD_FACE, HUD_ATTACK, HUD_BAR, HUD_STATS, HUD_SPELL = 110 /* + class */ };
 /* The screen for memorising spells, 320 x 128. Fills in which pixels are solid.

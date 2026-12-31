@@ -11,7 +11,7 @@ enum { SPELL_KANO = 11, SPELL_TELEPORT = 15 };
 enum { T_SIGHT = 6, T_FIRE_SHIELD, T_LIGHT_SHIELD, T_RAGE, T_SWIFT, T_INVISIBLE, T_WEAPONS, T_MAGIC, TIMERS };
 
 /* x and y are map pixels, 32 to a square: x down the rows, y along the columns. */
-typedef struct { int16_t x, y, art, power; uint8_t live, kind, frame, dir, bounce, burst, steps; } Bolt;
+typedef struct { int16_t x, y, art, power; uint8_t live, kind, frame, dir, bounce, burst, steps, foe; } Bolt; /* foe: cast by a creature */
 typedef struct { uint8_t live, level, row, col, frame; int16_t left; } Block;
 
 typedef struct {
@@ -54,4 +54,7 @@ void magic_read(struct World *w, int item);
 int item_usable(const struct World *w, int item); /* a rune, potion, food or the map */
 /* 1 if something happened, 2 if it is the map. */
 int magic_use(struct World *w, int slot);
+int magic_power(struct World *w, int slot);      /* what the item does, without using it up. As above. */
+/* A creature's spell, from map pixel (x, y). */
+void magic_shoot(struct World *w, int spell, int x, int y, int dir, int power);
 #endif

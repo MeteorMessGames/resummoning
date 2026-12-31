@@ -180,8 +180,8 @@ static void practise(World *w, int cls, int points)
     m->practice[cls] = (uint16_t)(m->practice[cls] - m->practice_goal[cls]);
     if (m->practice_goal[cls] < 0x1400) m->practice_goal[cls] = (uint16_t)(m->practice_goal[cls] * 2);
     if (m->skill[cls] < 10) m->skill[cls]++;
-    m->exp += 57;
     class_text(w, TEXT_GAINED, cls);
+    hero_learn(w, 57);
 }
 
 /* CODE.2 1f74:139c */
@@ -253,16 +253,31 @@ static int wall_room(World *w, int *row, int *col)
     return t >= 0x17 && t <= 0x23;
 }
 
-static void shoot(World *w, int kind, int art, int frame, int dir, int bounce, int power)
+static void shoot_from(World *w, int x, int y, int foe, int kind, int art, int frame, int dir, int bounce, int power)
 {
     for (int i = 0; i < BOLTS_MAX; i++) {
         Bolt *b = &w->magic.bolt[i];
         if (b->live) continue;
         const int8_t *d = w->game->walls.dir[dir & 7];
-        *b = (Bolt){ (int16_t)(w->row * 32 + 16 + d[0] * 6), (int16_t)(w->col * 32 + 16 + d[1] * 6), (int16_t)art, (int16_t)power,
-                     1, (uint8_t)kind, (uint8_t)frame, (uint8_t)(dir & 7), (uint8_t)bounce, 0, 0 };
+        *b = (Bolt){ (int16_t)(x + d[0] * 6), (int16_t)(y + d[1] * 6), (int16_t)art, (int16_t)power,
+                     1, (uint8_t)kind, (uint8_t)frame, (uint8_t)(dir & 7), (uint8_t)bounce, 0, 0, (uint8_t)foe };
         return;
     }
+}
+
+static void shoot(World *w, int kind, int art, int frame, int dir, int bounce, int power)
+{
+    shoot_from(w, w->hx + 8, w->hy + 24, 0, kind, art, frame, dir, bounce, power);
+}
+
+/* The spells creatures know, by the NPC file's numbers. */
+void magic_shoot(World *w, int spell, int x, int y, int dir, int power)
+{
+    int arrow = w->game->art_missile;
+    if (spell == 1) for (int i = 0; i < 8; i += 2) shoot_from(w, x, y, 1, BOLT_FIRE, 41, 0, dir + i, 0, power);
+    else if (spell == 3) shoot_from(w, x, y, 1, BOLT_POISON, 65, 0, dir, 0, power);
+    else if (spell == 5) shoot_from(w, x, y, 1, BOLT_LIGHTNING, arrow + 1, dir + 1, dir, 0, power);
+    else shoot_from(w, x, y, 1, BOLT_FIRE, 41, 0, dir, spell == 2, power);
 }
 
 /* CODE.2 1f74:110b, 1f74:1120: an empty flask in one hand, perhaps a gem in the other. */
@@ -301,12 +316,18 @@ static int possible(World *w, int spell)
     case 19: no = TEXT_MEND; break;
     case 25: no = TEXT_NO_CREATURE; break;
     case 30: if (flask_hand(w) < 0) no = TEXT_NO_FLASK; break;
-    case 31: no = TEXT_NOT_POISONED; break;   /* nothing poisons or tires the hero yet */
-    case 32: no = TEXT_RESTED; break;
+    case 31: if (!w->fight.poisoned) no = TEXT_NOT_POISONED; break;
+    case 32: if (!w->fight.tired) no = TEXT_RESTED; break;
     case 33: if (w->magic.health >= w->magic.health_max) no = TEXT_HEALED; break;
     }
     if (no) rules_text(w, (uint32_t)no, NULL);
     return !no;
+}
+
+static void rested(World *w, int by)
+{
+    int n = hero_rest(w, by);
+    if (n) rules_numbers(w, n == 1 ? 0x97 : 0x3D, n, 0);
 }
 
 /* CODE.2 1f74:141a. power < 0: work it out from the hero's skill. */
@@ -346,7 +367,7 @@ static void effect(World *w, int spell, int power, int by_hero)
     case SPELL_TELEPORT: teleport(w, 0x22); break;
     case 16: practise(w, SORCERY, 3); run_for(w, T_INVISIBLE, power); break;
     case 17: for (int i = 0; i < BLOCKS_MAX; i++) if (m->block[i].level == w->no) m->block[i].left = 0; break;
-    case 20: practise(w, ENCHANTRY, 1); rules_text(w, TEXT_FREEZE, NULL); break;
+    case 20: practise(w, ENCHANTRY, 1); rules_text(w, TEXT_FREEZE, NULL); monsters_freeze(w, power * 10 + 100); break;
     case 21: practise(w, ENCHANTRY, 1); rules_text(w, TEXT_LIGHT_SHIELD, NULL); run_for(w, T_LIGHT_SHIELD, power); break;
     case 22: practise(w, ENCHANTRY, 1); rules_text(w, TEXT_FIRE_SHIELD, NULL); run_for(w, T_FIRE_SHIELD, power); break;
     case 23: rules_text(w, m->timer[T_WEAPONS] ? TEXT_WEAPONS_MORE : TEXT_WEAPONS, NULL); run_for(w, T_WEAPONS, power); break;
@@ -356,6 +377,8 @@ static void effect(World *w, int spell, int power, int by_hero)
         break;
     case 26: shoot(w, BOLT_SLAY, 66, 0, dir, 0, power); break;
     case 30: practise(w, HEALING, 1); liquify(w); break;
+    case 31: practise(w, HEALING, 1); w->fight.poisoned = 0; break;
+    case 32: practise(w, HEALING, 1); rested(w, power); break;
     case 33: m->health = m->health_max; break;
     }
 }
@@ -405,6 +428,21 @@ static void casting(World *w)
 }
 
 /* CODE.2 0048:d014 */
+static void strike(World *w, Bolt *b, int i)
+{
+    int hero = !b->foe, wizard = b->power < 50 ? 1 : 2;
+    switch (b->kind) {
+    case BOLT_POISON: creature_hurt(w, i, b->power, 1, HIT_OTHER, hero); break;
+    case BOLT_FIRE: creature_hurt(w, i, b->power, 0, HIT_FIRE, hero); break;
+    case BOLT_LIGHTNING: creature_hurt(w, i, b->power, 0, HIT_LIGHTNING, hero); break;
+    case BOLT_ARROW: creature_hurt(w, i, b->power, 0, HIT_MISSILE, hero); break;
+    case BOLT_ZAP: monsters_zap(w, i); wizard = 0; if (hero) practise(w, SORCERY, 3); break;
+    case BOLT_SLAY: creature_hurt(w, i, 3000, 0, HIT_OTHER, hero); wizard = 0; if (hero) practise(w, ENCHANTRY, 20); break;
+    default: return;
+    }
+    if (hero && wizard) practise(w, WIZARDRY, wizard);
+}
+
 static void burst(World *w, Bolt *b, int row, int col)
 {
     const Level *lv = world_level(w);
@@ -427,6 +465,14 @@ static void fly(World *w, Bolt *b)
     int by = b->dir == 1 || b->dir == 5 ? 4 : 8; /* straight up or down the screen */
     const int8_t *d = w->game->walls.dir[b->dir];
     int x = b->x + d[0] * by, y = b->y + d[1] * by, row = x >> 5, col = y >> 5;
+    int hit = b->kind == BOLT_KANO ? -1 : monsters_hit_by(w, x, y, !b->foe, b->steps < 3);
+    if (hit >= 0) { strike(w, b, hit); b->x = (int16_t)x; b->y = (int16_t)y; burst(w, b, -1, -1); return; }
+    if (b->foe && hero_hit_by(w, x, y)) {
+        int power = b->power, kind = b->kind;
+        burst(w, b, -1, -1);
+        hero_hurt(w, power, kind == BOLT_POISON, kind == BOLT_FIRE ? HIT_FIRE : kind == BOLT_LIGHTNING ? HIT_LIGHTNING : HIT_OTHER);
+        return;
+    }
     if (level_walkable(world_level(w), row, col) && !world_blocked(w, row, col)) { b->x = (int16_t)x; b->y = (int16_t)y; return; }
     if (!b->bounce) { burst(w, b, row, col); return; }
     int r0 = b->x >> 5, c0 = b->y >> 5, turn_row = !level_walkable(world_level(w), row, c0), turn_col = !level_walkable(world_level(w), r0, col);
@@ -438,6 +484,7 @@ static void fly(World *w, Bolt *b)
 static void beat(World *w)
 {
     Magic *m = &w->magic;
+    monsters_beat(w);
     /* The original gives a point back every fourth beat; Modern does every beat. */
     if (!w->small_pack || m->rest == 0) { if (m->points < m->points_max) m->points++; m->rest = 3; }
     else m->rest--;
@@ -484,14 +531,16 @@ void magic_read(World *w, int item)
 
 int item_usable(const World *w, int item)
 {
-    int a = info(w, item)[4];
-    return a == 9 || a == 10;
+    const uint8_t *o = info(w, item);
+    if (o[OB_KIND] & 0x40) return 0; /* weapons work from the attack buttons */
+    return o[4] == 9 || o[4] == 10 || (o[4] > 10 && o[4] < 100 && w->item[item].charges > 0);
 }
 
+static int strike_power(World *w, int item) { int b = info(w, item)[7]; return dice(w, (b >> 4) + 1, (b & 15) + 1); }
+
 /* CODE.2 1f74:1a20 and 1f74:1d06, by the effect number in the object's record. */
-int magic_use(World *w, int slot)
+int magic_power(World *w, int slot)
 {
-    if (slot < 0 || slot >= PACK_MAX || w->pack[slot] < 0 || !item_usable(w, w->pack[slot])) return 0;
     Magic *m = &w->magic;
     int item = w->pack[slot], fx = info(w, item)[OB_ICON + 2], timer = -1;
     if (m->casting) return 0;
@@ -516,8 +565,7 @@ int magic_use(World *w, int slot)
     case 27: { /* any ordinary object */
         int it = rules_new_item(w, 0);
         if (it < 0) return 0;
-        rules_free_item(w, item);
-        w->pack[slot] = (int16_t)it;
+        w->pack[slot] = (int16_t)it; /* the rune itself goes in magic_use */
         char name[80];
         item_name(w, it, name, sizeof name);
         rules_text(w, TEXT_CREATED, name);
@@ -525,9 +573,30 @@ int magic_use(World *w, int slot)
     }
     case 28: rules_text(w, TEXT_FIRE_SHIELD, NULL); run_for(w, T_FIRE_SHIELD, 10); break;
     case 39: rules_text(w, TEXT_LIGHT_SHIELD, NULL); run_for(w, T_LIGHT_SHIELD, 10); break;
-    case 21: case 36: rules_text(w, fx == 21 ? TEXT_NOT_POISONED2 : TEXT_NOT_POISONED, NULL); return 0;
+    case 18: monsters_slay(w); break;
+    case 20: { /* the Odin rune: for better or worse */
+        int a = (int)(rules_roll(w) % ATTRIBUTES), up = (int)(rules_roll(w) & 1);
+        change(w, a, up ? 1 : -1);
+        attribute_text(w, up ? TEXT_GAIN : TEXT_LOSE, a);
+        break;
+    }
+    case 92: effect(w, 5, strike_power(w, item), 0); break;
+    case 93: effect(w, 6, -1, 0); break;
+    case 21: case 36:
+        if (!w->fight.poisoned) { rules_text(w, fx == 21 ? TEXT_NOT_POISONED2 : TEXT_NOT_POISONED, NULL); return 0; }
+        w->fight.poisoned = 0;
+        break;
+    case 72: case 73: case 74: { /* the books of weapons */
+        Fight *f = &w->fight;
+        if (f->skill[fx - 72] < 10) f->skill[fx - 72]++;
+        char *name = text_load(&w->game->text, (uint32_t)(0x2E + fx - 72));
+        rules_text(w, TEXT_GAINED, name);
+        free(name);
+        break;
+    }
+    case 77: w->fight.saved = 1; rules_text(w, 0x3C, NULL); break;
     case 30: effect(w, SPELL_KANO, 0, 0); break;
-    case 33: rules_text(w, TEXT_FREEZE, NULL); break;
+    case 33: rules_text(w, TEXT_FREEZE, NULL); monsters_freeze(w, 200); break;
     case 41: effect(w, 14, 20, 0); break;
     case 42: timer = STRENGTH; break;
     case 43: timer = AGILITY; break;
@@ -536,10 +605,13 @@ int magic_use(World *w, int slot)
     case 46: timer = TALENT; break;
     case 29: case 40: case 69: case 70:
         if (m->health >= m->health_max) { rules_text(w, TEXT_HEALED, NULL); return 0; }
-        m->health += fx == 69 ? m->health_max : dice(w, 6, 6);
+        m->health += fx == 69 ? m->health_max : fx == 40 ? dice(w, 5, 10) : fx == 70 ? dice(w, 4, 20) : dice(w, 6, 6);
         if (m->health > m->health_max) m->health = m->health_max;
         break;
-    case 68: rules_text(w, TEXT_RESTED, NULL); return 0;
+    case 68:
+        if (!w->fight.tired) { rules_text(w, TEXT_RESTED, NULL); return 0; }
+        rested(w, dice(w, 1, 3));
+        break;
     default: rules_say(w, "That can't be used in this version yet."); return 0;
     }
     if (timer >= 0) {
@@ -547,6 +619,15 @@ int magic_use(World *w, int slot)
         else { change(w, timer, 2); attribute_text(w, TEXT_GAIN, timer); }
         run_for(w, timer, 10);
     }
+    return 1;
+}
+
+int magic_use(World *w, int slot)
+{
+    if (slot < 0 || slot >= PACK_MAX || w->pack[slot] < 0 || !item_usable(w, w->pack[slot])) return 0;
+    int item = w->pack[slot], done = magic_power(w, slot);
+    if (done != 1) return done;
+    if (info(w, item)[4] > 10 && --w->item[item].charges > 0) return 1; /* a wand with something left */
     rules_free_item(w, item);
     if (w->pack[slot] == item) w->pack[slot] = -1;
     return 1;

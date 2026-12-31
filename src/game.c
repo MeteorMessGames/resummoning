@@ -1,4 +1,5 @@
 #include "game.h"
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,7 +47,8 @@ const char *game_open(Game *g, const char *folder)
     g->art_worn = word(g->init, 4);
     g->art_portrait = word(g->init, 6);
     g->art_page = word(g->init, 8);
-    g->art_missile = word(g->init, 10) + 0x2E;
+    g->art_held = word(g->init, 10);
+    g->art_missile = g->art_held + 0x2E;
     g->start_level = g->init[g->init_len - 4];
     g->start_row = g->init[g->init_len - 3];
     g->start_col = g->init[g->init_len - 2];
@@ -68,6 +70,9 @@ const char *game_open(Game *g, const char *folder)
     g->object_count = g->objects && n >= 19 ? word(g->objects, 0) : 0;
     if (g->object_count < 2 || g->object_count > 256 || n < 4 + 15 * (size_t)g->object_count) { game_close(g); return "OBJECTS is missing or damaged."; }
     g->object_text = word(g->objects, 1);
+    g->npcs = slurp(folder, "NPC", &n);
+    g->npc_count = g->npcs && n >= 18 ? word(g->npcs, 0) : 0;
+    if (g->npc_count < 1 || g->npc_count > 256 || n < 2 + 16 * (size_t)g->npc_count) { game_close(g); return "NPC is missing or damaged."; }
     g->cache = calloc(g->res.count, sizeof *g->cache);
     g->cached = calloc(g->res.count, 1);
     if (!g->cache || !g->cached) { game_close(g); return "Out of memory."; }
@@ -82,6 +87,7 @@ void game_close(Game *g)
     free(g->cached);
     free(g->init);
     free(g->objects);
+    free(g->npcs);
     archive_close(&g->res);
     archive_close(&g->levels);
     archive_close(&g->text);
@@ -155,15 +161,26 @@ static void wall_square(Screen *s, Game *g, const Level *lv, int r, int c, int x
         draw_image(s, g, g->art_decor + lv->art[6 + (q->value & 15)], q->value >> 4, x + 8, y + 8);
 }
 
-/* CODE.2 1f74:2d13: legs, feet, body, head. Starting clothes only. */
+/* CODE.2 1f74:2ca5. INIT has layer, frame, dy, dx for each hand (first weapons' then shields' places swapped) and hero frame. */
+static void draw_held(Screen *s, Game *g, const Hero *h, int hand, int frame, int layer, int x, int y)
+{
+    int art = h->held[hand], k = hand + (art > 0xB ? 2 : 0);
+    if (!art) return;
+    const uint8_t *t = g->init + 0x44F + (k ^ 1) * 0x180 + frame * 4;
+    if (t[0] == layer) draw_image(s, g, g->art_held + art - 1, t[1], x + (int8_t)t[3], y + (int8_t)t[2]);
+}
+
+/* CODE.2 1f74:2d13: legs, feet, body, head. */
 /* The art's first facing is straight up, one turn before direction 0. */
 static void draw_hero(Screen *s, Game *g, const Hero *h, int x, int y)
 {
-    int d = (h->facing + 1) & 7, f = h->step * 8 + d;
-    draw_image(s, g, g->art_hero, f, x, y + 13);
-    draw_image(s, g, g->art_hero + 1, f, x, y + 18);
-    draw_image(s, g, g->art_hero + 31, g->body[h->step] + d, x, y + 5);
-    draw_image(s, g, g->art_hero + 2, d, x + 8, y);
+    int d = (h->facing + 1) & 7, f = h->step * 8 + d, legs = h->step < 6 ? f : d;
+    for (int i = 0; i < 2; i++) draw_held(s, g, h, i, f, 0, x, y);
+    draw_image(s, g, g->art_hero, legs, x, y + 13);
+    draw_image(s, g, g->art_hero + 1, legs, x, y + 18);
+    draw_image(s, g, g->art_hero + h->body, g->body[h->step] + d, x, y + 5);
+    draw_image(s, g, g->art_hero + h->helm, d, x + 8, y);
+    for (int i = 0; i < 2; i++) draw_held(s, g, h, i, f, 1, x, y);
 }
 
 /* CODE.2 0048:2aa7: a gate is two pictures that slide apart. */
@@ -183,7 +200,28 @@ static void draw_gate(Screen *s, Game *g, const Level *lv, const Gate *q, int x,
     }
 }
 
-void draw_level(Screen *s, Game *g, const Level *lv, const Hero *hero, int camx, int camy, FloorItems items, void *who)
+/* Everyone standing on one diagonal of squares, the farthest first. */
+static void draw_row(Screen *s, Game *g, const Hero *hero, const Actor *actors, int count, int k, int camx, int camy)
+{
+    int hy = hero ? square_y(hero->row, hero->col) + hero->dy : 0, done_y = INT_MIN, done_i = -1;
+    for (;;) { /* pick the next one down the screen */
+        int best = -2, best_y = INT_MAX, best_i = 0;
+        for (int i = -1; i < count; i++) {
+            if (i < 0 ? !hero || hero->row + hero->col != k : actors[i].row + actors[i].col != k) continue;
+            int y = i < 0 ? hy : actors[i].y;
+            if (y < done_y || (y == done_y && i < done_i)) continue;
+            if (y < best_y) { best = i; best_y = y; best_i = i; }
+        }
+        if (best == -2) return;
+        if (best < 0) draw_hero(s, g, hero, square_x(hero->row, hero->col) + hero->dx - camx, hy - camy);
+        else draw_image(s, g, actors[best].art, actors[best].frame, actors[best].x - camx, actors[best].y - camy);
+        done_y = best_y;
+        done_i = best_i + 1;
+    }
+}
+
+void draw_level(Screen *s, Game *g, const Level *lv, const Hero *hero, const Actor *actors, int count, int camx, int camy,
+                FloorItems items, void *who)
 {
     memset(s->px, 0, (size_t)s->w * s->h);
     int last = lv->h + lv->w - 2;
@@ -216,8 +254,6 @@ void draw_level(Screen *s, Game *g, const Level *lv, const Hero *hero, int camx,
                         draw_image(s, g, level_thing(lv, r, c)->kind == THING_SIGN ? 0x38 : 0x63, 0, x + 8, y - 20);
                 }
             }
-            if (pass == 2 && hero && hero->row + hero->col == k)
-                draw_hero(s, g, hero, square_x(hero->row, hero->col) + hero->dx - camx,
-                          square_y(hero->row, hero->col) + hero->dy - camy);
+            if (pass == 2) draw_row(s, g, hero, actors, count, k, camx, camy);
         }
 }

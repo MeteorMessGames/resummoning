@@ -67,12 +67,13 @@ static int old_save(const char *path, int levels, const char *version)
     if (!f) return -1;
     fseek(f, 0, SEEK_END);
     size_t n = (size_t)ftell(f), tail = levels * sizeof(Level), keep = sizeof((World *)0)->item + sizeof((World *)0)->pack;
-    size_t head = n - tail - keep - sizeof(Magic);
+    size_t magic = version[6] == '3' ? sizeof(Magic) : 0, head = n - tail - keep - sizeof(Magic) - sizeof(Fight);
     uint8_t *b = malloc(n);
     rewind(f);
     size_t got = b ? fread(b, 1, n, f) : 0;
     fclose(f);
     if (got != n) { free(b); return -1; }
+    keep += magic; /* 03 kept the spells */
     uint32_t sum = mix(mix(2166136261u, b + head, keep), b + n - tail, tail);
     memcpy(b, version, 8);
     memcpy(b + head - 4, &sum, 4);
@@ -172,6 +173,83 @@ static void test_magic(Game *g)
     world_close(&w);
 }
 
+/* Creatures and fighting, on level 1 with the mercenary at (7,9). */
+static void test_fight(Game *g)
+{
+    CHECK(world_open(&w, g) == 0);
+    Fight *f = &w.fight;
+    int merc = -1, person = -1, bodies = 0, carried = 0;
+    for (int i = 0; i < f->count; i++) {
+        int r, c;
+        creature_square(&f->c[i], &r, &c);
+        CHECK(r >= 0 && c >= 0 && r < w.levels[f->c[i].level]->h && c < w.levels[f->c[i].level]->w);
+        if (f->c[i].level == 1 && r == 7 && c == 9) merc = i;
+        if (f->c[i].level == 1 && r == 22 && c == 26) person = i;
+        bodies += f->c[i].hp <= 0;
+        carried += f->c[i].items >= 0;
+    }
+    printf("%d creatures, %d of them bodies, %d carry something\n", f->count, bodies, carried);
+    CHECK(f->count == 1350 && merc >= 0 && person >= 0 && bodies > 50 && carried > 50);
+    Creature *c = &f->c[merc];
+    int drop = rules_new_item(&w, 180);
+    c->items = (int16_t)drop;
+    CHECK(c->hp >= 29 && c->hp <= 38 && creature_person(&w, &f->c[person]));
+    /* It finds the hero and hurts them. */
+    world_go(&w, 1, 7, 10);
+    level_light(w.levels[1], 7, 10);
+    int health = w.magic.health, low;
+    for (int i = 0; i < 600 && w.magic.health == health; i++) world_tick(&w);
+    CHECK(w.magic.health < health);
+    CHECK(attack_near(&w, merc));
+    /* And the hero wins with a falchion, once they are patient. */
+    magic_starting_gear(&w);
+    w.magic.health = w.magic.health_max = 5000;
+    int swings = 0, ticks = 0, exp = w.magic.exp;
+    for (; c->hp > 0 && ticks < 5000; ticks++) { swings += attack_near(&w, merc) && hero_attack(&w, 0, 0, merc); world_tick(&w); }
+    printf("mercenary: %d swings in %d ticks, hero lost %d, gained %d\n", swings, ticks, 5000 - (int)w.magic.health, (int)w.magic.exp - exp);
+    CHECK(c->hp == 0 && swings > 2 && w.magic.exp > exp && c->live && c->items < 0);
+    int r, k, found = 0;
+    creature_square(c, &r, &k);
+    for (int i = w.levels[1]->sq[r][k].items; i >= 0; i = w.item[i].next) found |= i == drop;
+    CHECK(found);
+    CHECK(w.item[w.pack[SLOT_RIGHT]].charges < 1000);
+    /* People are left alone. */
+    low = f->c[person].hp;
+    w.small_pack = 1;
+    f->cool[0] = 0;
+    CHECK(hero_attack(&w, 0, 0, person) && f->c[person].hp == low && strstr(w.say, "violent"));
+    /* A thrown weapon lands somewhere on the level, and is not lost. */
+    int blade = w.pack[SLOT_RIGHT];
+    f->cool[0] = 0;
+    for (w.facing = 0; w.facing < 8 && !hero_attack(&w, 0, 2, -1); w.facing++) f->cool[0] = 0;
+    CHECK(w.pack[SLOT_RIGHT] < 0);
+    for (int i = 0; i < 100; i++) world_tick(&w);
+    found = 0;
+    for (int y = 0; y < w.levels[1]->h; y++)
+        for (int x = 0; x < w.levels[1]->w; x++)
+            for (int i = w.levels[1]->sq[y][x].items; i >= 0; i = w.item[i].next) found += i == blade;
+    CHECK(found == 1);
+    /* Every level runs for a while without trouble. */
+    for (int l = 0; l < w.count; l++) {
+        for (int i = 0; i < f->count; i++) {
+            if (f->c[i].level != l || f->c[i].hp <= 0) continue;
+            creature_square(&f->c[i], &r, &k);
+            if (!level_walkable(w.levels[l], r, k)) continue;
+            world_go(&w, l, r, k);
+            level_light(w.levels[l], r, k);
+            w.magic.health = 5000;
+            break;
+        }
+        for (int i = 0; i < 1500; i++) world_tick(&w);
+        for (int i = 0; i < f->count; i++) {
+            if (!f->c[i].live || f->c[i].level != l) continue;
+            creature_square(&f->c[i], &r, &k);
+            CHECK(r >= 0 && k >= 0 && r < w.levels[l]->h && k < w.levels[l]->w);
+        }
+    }
+    world_close(&w);
+}
+
 int main(int argc, char **argv)
 {
     static Game g;
@@ -257,6 +335,7 @@ int main(int argc, char **argv)
     world_close(&w);
     CHECK(world_open(&w, &g) == 0);
     world_go(&w, 1, 30, 1);
+    for (int i = 0; i < w.fight.count; i++) creature_hurt(&w, i, 9999, 0, HIT_WEAPON, 1); /* some carry the keys */
     int squares = solve();
     printf("level 1: %d squares opened up by playing\n", squares);
     CHECK(squares > 170);
@@ -298,6 +377,8 @@ int main(int argc, char **argv)
     int n0 = 0, n1 = 0;
     for (int i = 0; i < PACK_MAX; i++) n0 += w.pack[i] >= 0;
     int worn = w.pack[SLOT_BODY];
+    CHECK(old_save(path, w.count, "RESUM03") == 0 && world_load(&w, path) == 0 && w.fight.count == 1350 && w.magic.known[10] == 0);
+    CHECK(world_save(&w, path) == 0);
     CHECK(old_save(path, w.count, "RESUM02") == 0 && world_load(&w, path) == 0 && w.pack[SLOT_BODY] == worn);
     CHECK(w.magic.points_max == 50 && world_load(&w, path) == 0);
     n0 = 0;
@@ -314,7 +395,7 @@ int main(int argc, char **argv)
     remove(path);
     world_close(&w);
     game_close(&g);
-    if (!game_open(&g, argv[1])) { test_magic(&g); game_close(&g); }
+    if (!game_open(&g, argv[1])) { test_magic(&g); test_fight(&g); game_close(&g); }
     printf("%s\n", bad ? "FAILED" : "all rules ok");
     return bad != 0;
 }
