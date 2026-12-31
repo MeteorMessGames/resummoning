@@ -20,7 +20,7 @@ sound yet. Things that monsters should carry lie on the floor for now.
 - Zoom: mouse wheel. Map: Tab or M. Full screen: F11 or Alt+Enter. Menu: Esc
 
 The menu switches between **Modern** and **Classic**. Classic moves in the
-original's 8-pixel steps, shows as much of the dungeon as the original did, and
+original's 8-pixel steps with its camera, shows as much of the dungeon as the original did, and
 has no running, zoom, map or labels.
 
 Saves and settings are kept in your user folder (`%APPDATA%\Resummoning` on

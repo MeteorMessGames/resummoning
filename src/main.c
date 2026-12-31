@@ -47,6 +47,7 @@ typedef struct {
     double toast_left;
     int keep;                             /* write saves and settings */
     int quit;
+    int trace;                            /* testing: print position, facing and view each frame */
     SDL_Window *win;
     SDL_Renderer *ren;
     SDL_Texture *tex;
@@ -263,53 +264,100 @@ static int hazard(const Level *lv, int r, int c)
     return (f & SQ_LINK) && (t == 0x26 || (t == 0x24 && (f & SQ_ACTIVE)));
 }
 
-static int clear_line(App *a, double row, double col)
+/* The hero is only drawn walking in eight directions, so only walk in those.
+ * Next straight piece of the way to (row, col): the diagonal part first. */
+static void leg_to(double row, double col, double to_row, double to_col, double *dr, double *dc)
 {
-    double dr = row - a->row, dc = col - a->col;
-    int n = (int)(hypot(dr, dc) / 0.1) + 1;
-    for (int i = 1; i <= n; i++)
-    {
-        double r = a->row + dr * i / n, c = a->col + dc * i / n;
-        int sr = (int)floor(r + 0.5), sc = (int)floor(c + 0.5);
-        if (!fits(lv_of(a), r, c) || (i < n && (sr != row || sc != col) && hazard(lv_of(a), sr, sc))) return 0;
+    *dr = to_row - row;
+    *dc = to_col - col;
+    double x = fabs(*dr), y = fabs(*dc);
+    if (x < 1e-6) *dr = x = 0;
+    if (y < 1e-6) *dc = y = 0;
+    if (x == 0 || y == 0 || fabs(x - y) < 1e-6) return;
+    double k = x < y ? x : y;
+    *dr = *dr > 0 ? k : -k;
+    *dc = *dc > 0 ? k : -k;
+}
+
+static double leg_pixels(double dr, double dc) { return fmax(fabs(dc - dr) * 32, fabs(dc + dr) * 16); }
+
+static int leg_facing(double dr, double dc) { return (int)floor(atan2(dc, -dr) / (M_PI / 4) + 0.5) & 7; }
+
+static int turn(int a, int b) { int d = (a - b) & 7; return d > 4 ? 8 - d : d; }
+
+enum { TURN_COST = 6 }; /* pixels of detour worth taking to avoid turning by an eighth */
+
+/* Pixels to walk from the hero's exact position to a square's middle, or -1 if something is in the way. */
+static int first_cost(App *a, int row, int col, int *facing)
+{
+    double r = a->row, c = a->col, dr, dc, cost = 0;
+    *facing = a->hero.facing;
+    for (int leg = 0; leg < 2; leg++) {
+        leg_to(r, c, row, col, &dr, &dc);
+        double px = leg_pixels(dr, dc);
+        if (px == 0) break;
+        int n = (int)(px / 4) + 1, f = leg_facing(dr, dc);
+        for (int i = 1; i <= n; i++) if (!fits(lv_of(a), r + dr * i / n, c + dc * i / n)) return -1;
+        cost += px + turn(*facing, f) * TURN_COST;
+        *facing = f;
+        r += dr;
+        c += dc;
     }
-    return 1;
+    return (int)(cost + 0.5);
 }
 
-/* Skip ahead to the furthest route square the hero can walk straight to. */
-static void straighten(App *a)
-{
-    for (int i = 0; i < a->path_len - 1; i++)
-        if (clear_line(a, a->path[i] / LEVEL_MAX, a->path[i] % LEVEL_MAX)) { a->path_len = i + 1; return; }
-}
-
-/* Walks to the square, or to the reachable one nearest to it. */
+/* Walks to the square, or to the reachable one nearest to it, by the quickest route with few turns. */
 static void route_to(App *a, int row, int col)
 {
+    enum { CELLS = LEVEL_MAX * LEVEL_MAX, STATES = CELLS * 8 };
+    static int32_t cost[STATES], from[STATES], queue[STATES];
+    static uint8_t queued[STATES];
     const Level *lv = lv_of(a);
-    static int16_t from[LEVEL_MAX * LEVEL_MAX], queue[LEVEL_MAX * LEVEL_MAX];
-    int start = a->hero.row * LEVEL_MAX + a->hero.col, goal = start, best = 1 << 30, head = 0, tail = 0;
+    int head = 0, count = 0, goal = -1, best = INT_MAX, best_cost = INT_MAX;
+    for (int i = 0; i < STATES; i++) cost[i] = INT_MAX;
+    memset(queued, 0, sizeof queued);
     a->path_len = 0;
-    memset(from, -1, sizeof from);
-    from[start] = (int16_t)start;
-    queue[tail++] = (int16_t)start;
-    while (head < tail) {
-        int at = queue[head++], r = at / LEVEL_MAX, c = at % LEVEL_MAX;
-        int away = (r - row) * (r - row) + (c - col) * (c - col);
-        if (lv->seen[r][c] && away < best) { best = away; goal = at; }
-        if (!away) break;
-        for (int k = 0; k < 8; k++) {
-            int d = k < 4 ? k * 2 : k * 2 - 7; /* straight steps first */
+    for (int d = -1; d < 8; d++) { /* start through this square's middle or straight to a neighbour's */
+        int r = a->hero.row, c = a->hero.col, f;
+        if (d >= 0) {
             if (!can_step(lv, r, c, d)) continue;
-            int nr = r + face_step[d][0], nc = c + face_step[d][1], to = nr * LEVEL_MAX + nc;
+            r += face_step[d][0];
+            c += face_step[d][1];
+            if ((r != row || c != col) && hazard(lv, r, c)) continue;
+        }
+        int k = first_cost(a, r, c, &f);
+        if (k < 0) continue;
+        int at = (r * LEVEL_MAX + c) * 8 + f;
+        if (k >= cost[at]) continue;
+        cost[at] = k;
+        from[at] = -1;
+        if (!queued[at]) { queued[at] = 1; queue[(head + count++) % STATES] = at; }
+    }
+    while (count) {
+        int at = queue[head], cell = at / 8, r = cell / LEVEL_MAX, c = cell % LEVEL_MAX;
+        head = (head + 1) % STATES;
+        count--;
+        queued[at] = 0;
+        for (int d = 0; d < 8; d++) {
+            if (!can_step(lv, r, c, d)) continue;
+            int nr = r + face_step[d][0], nc = c + face_step[d][1], to = (nr * LEVEL_MAX + nc) * 8 + d;
             if ((nr != row || nc != col) && hazard(lv, nr, nc)) continue;
-            if (from[to] >= 0) continue;
-            from[to] = (int16_t)at;
-            queue[tail++] = (int16_t)to;
+            int k = cost[at] + (int)leg_pixels(face_step[d][0], face_step[d][1]) + turn(at & 7, d) * TURN_COST;
+            if (k >= cost[to]) continue;
+            cost[to] = k;
+            from[to] = at;
+            if (!queued[to]) { queued[to] = 1; queue[(head + count++) % STATES] = to; }
         }
     }
-    for (int at = goal; at != start; at = from[at]) a->path[a->path_len++] = (int16_t)at;
-    straighten(a);
+    for (int i = 0; i < STATES; i++) {
+        if (cost[i] == INT_MAX) continue;
+        int r = i / 8 / LEVEL_MAX, c = i / 8 % LEVEL_MAX, away = (r - row) * (r - row) + (c - col) * (c - col);
+        if (!lv->seen[r][c] || away > best || (away == best && cost[i] >= best_cost)) continue;
+        best = away;
+        best_cost = cost[i];
+        goal = i;
+    }
+    for (int at = goal; at >= 0 && a->path_len < CELLS; at = from[at]) a->path[a->path_len++] = (int16_t)(at / 8);
 }
 
 /* Direction held on the keyboard, or -1. Keys are screen directions. */
@@ -398,25 +446,36 @@ static void step_hero(App *a, double pixels)
         a->want = USE_NONE;
         dr = face_step[d][0];
         dc = face_step[d][1];
-    } else if (a->path_len && !busy) {
-        int at = a->path[a->path_len - 1];
-        dr = at / LEVEL_MAX - a->row;
-        dc = at % LEVEL_MAX - a->col;
-        if (hypot(dr, dc) > 1e-9) d = (int)floor(atan2(dc, -dr) / (M_PI / 4) + 0.5) & 7;
     }
     int moved = 0;
-    if (d >= 0) {
-        double sx = fabs(dc - dr) * 32, sy = fabs(dc + dr) * 16, len = sx > sy ? sx : sy, k = pixels / len;
-        if (a->path_len && k > 1) k = 1;
+    if (keys) {
+        double k = pixels / leg_pixels(dr, dc), r = a->row, c = a->col;
         h->facing = d;
-        moved = walk(a, dr * k, dc * k, keys);
+        moved = walk(a, dr * k, dc * k, 1);
         if (a->world.moved) { settle(a); return; }
-        if (moved) a->walked += len * k;
+        if (a->classic) a->walked += moved ? pixels : 0;
+        else if (moved) {
+            /* Sliding along a wall: keep the pace, and face the way the hero really goes. */
+            double mr = a->row - r, mc = a->col - c, left = pixels - leg_pixels(mr, mc);
+            if (dr != 0 && dc != 0 && (mr == 0) != (mc == 0) && left > 0) {
+                walk(a, mr != 0 ? dr * left / 32 : 0, mc != 0 ? dc * left / 32 : 0, 0);
+                mr = a->row - r;
+                mc = a->col - c;
+            }
+            if (leg_pixels(mr, mc) > 1e-6) h->facing = leg_facing(mr, mc);
+            a->walked += leg_pixels(mr, mc);
+        }
     }
-    if (a->path_len && !busy) {
+    for (int leg = 0; leg < 8 && a->path_len && !busy && pixels > 1e-9; leg++) {
         int at = a->path[a->path_len - 1];
-        if (hypot(at / LEVEL_MAX - a->row, at % LEVEL_MAX - a->col) < 1e-6) { a->path_len--; straighten(a); }
-        else if (!moved) a->path_len = 0;
+        leg_to(a->row, a->col, at / LEVEL_MAX, at % LEVEL_MAX, &dr, &dc);
+        double px = leg_pixels(dr, dc), k = px > pixels ? pixels / px : 1;
+        if (px == 0) { a->row = at / LEVEL_MAX; a->col = at % LEVEL_MAX; a->path_len--; continue; }
+        if (px > 2) h->facing = leg_facing(dr, dc);
+        if (!walk(a, dr * k, dc * k, 0)) { a->path_len = 0; break; }
+        moved = 1;
+        a->walked += px * k;
+        pixels -= px * k;
     }
     if (moved) { a->idle = 0; h->step = (int)(a->walked / STEP_PIXELS) % 6; }
 
@@ -441,16 +500,24 @@ static void step_hero(App *a, double pixels)
 /* Keeps the hero away from the edges of the view, as the original did. */
 static void follow(App *a, double wx, double wy)
 {
-    double mx = a->view_w * 0.22, my = a->view_h * 0.18;
-    if (a->classic) { /* the original: 8 pixels at a time, hero between 64 and 220 of 320 */
-        while (wx - (a->cam_x - 160) < 64) a->cam_x -= 8;
-        while (wx - (a->cam_x - 160) > 220) a->cam_x += 8;
-        while (a->cam_y < wy + 16 - my) a->cam_y += 8;
-        while (a->cam_y > wy + 16 + my) a->cam_y -= 8;
-        return;
-    }
+    double mx = floor(a->view_w * 0.22), my = floor(a->view_h * 0.18);
     a->cam_x = fmax(wx + 16 - mx, fmin(wx + 16 + mx, a->cam_x));
     a->cam_y = fmax(wy + 16 - my, fmin(wy + 16 + my, a->cam_y));
+}
+
+/* One tick of Classic. CODE.2 0048:beaf: near the edge the view moves exactly as far as
+ * the hero did, so they stay still on screen. The hero is kept between 64 and 220 of 320
+ * across and 32 and 64 of 128 down (36 more here, as this view is 200 high). */
+static void classic_tick(App *a)
+{
+    double x = (a->col - a->row) * 32, y = (a->col + a->row) * 16;
+    int level = a->world.no;
+    step_hero(a, STEP_PIXELS);
+    double nx = (a->col - a->row) * 32, ny = (a->col + a->row) * 16;
+    if (level != a->world.no || fabs(nx - x) > 16 || fabs(ny - y) > 16) return;
+    double left = nx - (a->cam_x - 160), top = ny - (a->cam_y - 100);
+    if ((left < 64 && nx < x) || (left > 220 && nx > x)) a->cam_x += nx - x;
+    if ((top < 68 && ny < y) || (top > 100 && ny > y)) a->cam_y += ny - y;
 }
 
 static void update(App *a, double dt)
@@ -461,7 +528,7 @@ static void update(App *a, double dt)
     a->idle += dt;
     a->beat += dt * TICK_RATE;
     if (a->classic) {
-        for (; a->beat >= 1; a->beat -= 1) step_hero(a, STEP_PIXELS);
+        for (; a->beat >= 1; a->beat -= 1) classic_tick(a);
         if (a->idle * TICK_RATE > 8) h->step = 1;
     } else {
         a->beat = 0;
@@ -473,7 +540,8 @@ static void update(App *a, double dt)
     double wx = (a->col - a->row) * 32, wy = (a->col + a->row) * 16;
     h->dx = (int)floor(wx + 0.5) - square_x(h->row, h->col);
     h->dy = (int)floor(wy + 0.5) - square_y(h->row, h->col);
-    follow(a, wx, wy);
+    /* Follow the hero as drawn, on whole pixels, or they tremble while the view scrolls. */
+    if (!a->classic) follow(a, floor(wx + 0.5), floor(wy + 0.5));
 }
 
 /* World position of the view's top left corner. */
@@ -693,8 +761,8 @@ static void set_classic(App *a, int on)
     a->beat = 0;
     if (on) {
         a->map_open = 0;
-        a->cam_x = floor(a->cam_x / 8) * 8;
-        a->cam_y = floor(a->cam_y / 8) * 8;
+        a->cam_x = floor((a->col - a->row) * 32 + 0.5) + 16;
+        a->cam_y = floor((a->col + a->row) * 16 + 0.5) + 16;
     }
     save_settings(a);
 }
@@ -839,6 +907,7 @@ static void draw(App *a)
     resize(a);
     if (!a->tex) return;
     camera(a, &cx, &cy);
+    if (a->trace) printf("%.3f %.3f %d %d %.3f %.3f\n", (a->col - a->row) * 32, (a->col + a->row) * 16, a->hero.facing, a->hero.step, cx, cy);
     draw_level(&a->scr, &a->game, lv_of(a), &a->hero, (int)floor(cx), (int)floor(cy), floor_items, &a->world);
     if (SDL_LockTexture(a->tex, NULL, &px, &pitch) == 0) {
         for (int y = 0; y < a->scr.h; y++) {
@@ -933,10 +1002,13 @@ int main(int argc, char **argv)
     static App a;
     char folder[1024] = "";
     const char *shot = NULL;
+    int force_classic = 0; /* testing */
     int frames = 0, at[3] = { -1, 0, 0 };
     a.drag = -1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--shot") && i + 1 < argc) { shot = argv[++i]; frames = 30; }
+        else if (!strcmp(argv[i], "--trace")) a.trace = 1;
+        else if (!strcmp(argv[i], "--classic")) force_classic = 1;
         else if (!strcmp(argv[i], "--at") && i + 3 < argc) { for (int k = 0; k < 3; k++) at[k] = atoi(argv[++i]); } /* testing: level row column */
         else snprintf(folder, sizeof folder, "%s", argv[i]);
     }
@@ -976,6 +1048,7 @@ int main(int argc, char **argv)
     a.keep = !shot && at[0] < 0;
     a.can_run = 1;
     if (!shot) load_settings(&a);
+    if (force_classic) a.classic = 1;
     if (a.full) SDL_SetWindowFullscreen(a.win, SDL_WINDOW_FULLSCREEN_DESKTOP);
     resize(&a);
     if (ui_open(&a.ui, a.ren, &a.game) || new_game(&a)) {
