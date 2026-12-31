@@ -10,7 +10,7 @@ enum { IF_FIRST = 4, IF_START, IF_WORD, IF_NEVER, IF_HAS, IF_MORE, IF_SAME, IF_L
 enum { DO_SAY = 18, DO_TOPIC, DO_TAKE, DO_END, DO_SET, DO_COUNT, DO_GIVE, DO_VANISH, DO_HEAL, DO_CLEAR, DO_PRINTER, DO_EFFECT, DO_PROVOKE,
        DO_SCRIPT, DO_NOTHING, DO_ENDING, DO_QUIT, DO_SAVE, DO_LOAD, DO_DELETE, DO_POSE, DO_SAY_AS, DO_GOTO, DO_GIVE_BAG, DO_SEND_HOME,
        DO_SIGNS, DO_FACE, DO_ASK_QUIT, DO_RENAME, DO_LAST };
-enum { NAME = 20, COIN = 9, NO_ITEM = 0xFF, SINGLE_SIGN = 200, CITADEL = 6, CRYSTAL_BALL = 0x31 };
+enum { NAME = 20, COIN = 9, NO_ITEM = 0xFF, SINGLE_SIGN = 200, CITADEL = 6, CRYSTAL_BALL = 0x31, BOTTLE = 215, WISHED = 19 };
 static const uint8_t args[DO_LAST - DO_SAY] = { 1, 1, 1, 0, 2, 1, 1, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 2, 1, 6, 0, 1, 1, 0, 0 };
 
 static int s16(const uint8_t *p) { return (int16_t)(p[0] | p[1] << 8); }
@@ -250,7 +250,10 @@ static int act(World *w)
     case DO_POSE: if (c) c->frame = (uint8_t)a; break;
     case DO_FACE: s->face[t->id] = (uint8_t)a; t->person = (int16_t)a; break;
     case DO_SCRIPT: rules_script(w, a); break;
-    case DO_EFFECT: if (a == CITADEL) t->leave = CITADEL; break; /* the pictures are not drawn yet */
+    case DO_EFFECT:
+        if (effect_known(a + 1)) { w->effect = a + 1; w->effect_who = c ? t->who + 1 : -1; }
+        if (a == CITADEL) t->leave = CITADEL;
+        break;
     case DO_SEND_HOME: t->leave = 1; break;
     case DO_END: t->over = 1; t->at = -1; break;
     case DO_GOTO: choose(w, a); return t->show != TALK_NONE;
@@ -287,6 +290,7 @@ static void finish(World *w)
     w->story.npc[t->id] |= NPC_MET;
     t->show = TALK_NONE;
     t->leave = 0;
+    if (t->id == TALK_RUKN && w->story.var[WISHED]) take_type(w, BOTTLE); /* CODE.2 1f74:1acd: once he has granted the wish */
     const uint8_t *home = w->story.home;
     if (leave == CITADEL && w->count > 0x25) rules_travel(w, 0x25, 0x3D, 0x1E);
     else if (leave == 1 && home[1] && home[0] < w->count) rules_travel(w, home[0], home[1], home[2]);

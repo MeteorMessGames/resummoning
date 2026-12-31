@@ -160,3 +160,13 @@ CODE.2 0048:c5fe (rolling), c5a7 (start), c491 (the hero's push), aa1b (pillars)
 - "miss" over a monster, names and health bars, and the death box.
 - Modern steps over bodies; Classic pushes them, as the original does.
 - Creatures that carry quest items drop them.
+
+## Pictures and talks begun by things
+Read from the code, not compared in DOSBox. The pictures are 16 programs in segment 27b6; `src/effects.c` names each one's address.
+- Conversation action 29 shows picture n over the person talking. 3 ghost, 4 Dunstan, 6 gates, 7 Steelsmiter, 10 Rukn, 11 Honorah, 13 Kern, 14 Murchad, 15 Padrake.
+- 1f74:1a20: object effect 81 calls Rukn (the bottle goes once variable 19 says he has granted the wish), 82 WarMonger, 83 to 90 the skulls.
+  The palimpsest (34) does nothing on level 19 and on levels 33 to 35 the hero only says so.
+- 1f74:1034, spell 19: a half of the Staff (216, 217) in each hand becomes 218, with 20 sorcery practice, picture 9, variable 32 = 1; Shadow Weaver speaks.
+- 1f74:225f, the Staff (94): needs in a hand 247 (variable 32 = 4, ending F), 100 (5, G) or 89 (3, E), else TEXT 0x8E. Shadow Weaver speaks, then 0048:000b
+  leaves for the endings in CODE.1. After G the original comes back to CODE.2 as 'Z': variable 34 = 1, the palimpsest speaks (125), and a
+  guard's first turn starts talk 126 (0048:c281), whose action 33 is the last ending.

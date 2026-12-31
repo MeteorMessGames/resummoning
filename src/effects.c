@@ -93,15 +93,342 @@ static void flash(Screen *s, Game *g, int kind, double t, int x, int y)
         }
 }
 
+/* ---- Pictures of what people do in conversations (action 29) ----
+ * Each is told frame by frame as the original's program goes: put() what is in the frame, then shown() for how long. shown() is 1 for the
+ * frame wanted, and the program stops there. Where the original did not wait at all, a frame takes AT_ONCE. */
+enum { PUTS = 12, EVER = 1 << 28 };
+#define AT_ONCE 0.5
+typedef enum { PLAIN, MIRROR = 1, WAVE = 2, GHOST = 4, ONE = 8 } How; /* WAVE: like smoke, ONE: only frame `phase` of the picture */
+typedef struct { int pic, x, y, how, phase, left, right, top; } Put;
+typedef struct { double t, spent; int n, w; Put put[PUTS]; } Show;
+
+static Put *put(Show *p, int pic, int y, int x) /* down, then across, as in the original */
+{
+    Put *q = &p->put[p->n < PUTS ? p->n++ : PUTS - 1];
+    *q = (Put){ pic, x, y, PLAIN, 0, -8, p->w + 8, 0 };
+    return q;
+}
+
+/* The same, but nothing of it shows outside `left` to `right`. */
+static Put *slip(Show *p, int pic, int y, int x, int left, int right)
+{
+    Put *q = put(p, pic, y, x);
+    q->left = left;
+    q->right = right;
+    return q;
+}
+
+static int shown(Show *p, double ticks)
+{
+    if (p->t < p->spent + ticks) return 1;
+    p->spent += ticks;
+    p->n = 0;
+    return 0;
+}
+
+/* The original rolls dice here; these fall the same way every time. */
+static int dice(uint32_t *seed) { *seed = *seed * 1103515245u + 12345u; return (int)(*seed >> 16) % 100; }
+
+/* 27b6:3541: Chesschantra's ghost rises from her bones. */
+static void ghost(Show *p)
+{
+    enum { BONES = 10, CAVE, SPIRIT };
+    int top = 0x4B, x = 9;
+    for (int i = 0; i < 100; i++) {
+        if (i % 16 == 15) x ^= 1;
+        if (top > 0) top--;
+        put(p, CAVE, 0, 0);
+        Put *q = put(p, SPIRIT, 0, x);
+        q->how = GHOST;
+        q->phase = i & 15;
+        q->top = top;
+        put(p, BONES, 0x32, 0);
+        if (shown(p, AT_ONCE)) return;
+    }
+}
+
+/* 27b6:304b: Dunstan's shackles are unlocked, and he can move his toes. */
+static void prisoner(Show *p)
+{
+    enum { MAN = 13, HAND, KEY, FREE, SMILE, TOES, IN = 0x17 };
+    uint32_t seed = 4;
+    put(p, MAN, 0, 0);
+    if (shown(p, 15)) return;
+    for (int i = 0, turn = 0; i < 2 * (IN + 1) + 50; i++) {
+        int out = i <= IN ? IN - i : i <= IN + 50 ? 0 : i - IN - 51;
+        put(p, MAN, 0, 0);
+        put(p, HAND, 0x31, 0x14);
+        slip(p, KEY, 0x31 + turn, -out, 0, 0x18);
+        if (shown(p, AT_ONCE)) return;
+        if (i > IN && i <= IN + 50) { if (dice(&seed) < 25) turn ^= 1; if (i == IN + 50) turn = 0; }
+    }
+    put(p, MAN, 0, 0);
+    if (shown(p, AT_ONCE)) return;
+    put(p, MAN, 0, 0);
+    put(p, FREE, 0x2C, 0);
+    if (shown(p, 5)) return;
+    for (int i = 0; i < 150; i++) {
+        put(p, MAN, 0, 0);
+        put(p, FREE, 0x2C, 0);
+        put(p, SMILE, 5, 0xF);
+        if (i / 5 % 2 && i <= 50) put(p, TOES, 0x5A, 8);
+        if (shown(p, AT_ONCE)) return;
+    }
+}
+
+/* 27b6:2848: two guards wind the gates of the Citadel open; the right one is quicker off the mark. */
+static void gates(Show *p)
+{
+    enum { HALL = 28, BARS, WALL, WINCH, L = 0x28, R = 0x50 };
+    for (int i = 0; i < 25; i++) {
+        int left = i < 4 ? 0 : i - 4, right = i < 20 ? i : 20;
+        put(p, HALL, 0, L);
+        slip(p, BARS, 0, L - left, L, R);
+        slip(p, BARS, 0, L + 16 + right, L, R)->how = MIRROR;
+        put(p, WALL, 0, 0);
+        put(p, WALL, 0, R)->how = MIRROR;
+        put(p, WINCH + left % 3, 8, 0);
+        put(p, WINCH + right % 3, 8, 0x58)->how = MIRROR;
+        if (shown(p, i < 24 ? 5 : 5 + 36)) return;
+    }
+}
+
+/* 27b6:27b4 and 25e2: the armourer heats his metal and pours it, twice. */
+static void armourer(Show *p)
+{
+    enum { FIRE = 34, ARM = 37, TONGS, POUR, MOULD, LADLE = 42, TIPPED = 45, SMOKE = 48 };
+    for (int i = 0, flame = 0; i < 100; i++) {
+        int n = (i + 20) % 60, pour = n >= 30;
+        n %= 30;
+        flame = (flame + 1) % 3;
+        put(p, ARM, 0, 0x30);
+        put(p, MOULD + pour, 5, 0x44);
+        put(p, FIRE + flame, 0, 0);
+        if (!pour) {
+            put(p, TONGS, 0x23, 0x27);
+            Put *q = put(p, LADLE + n / 10, 0x1F, 0xE);
+            q->how = WAVE;
+            q->phase = n;
+        } else {
+            put(p, POUR, 0x15, 0x30);
+            put(p, TIPPED + (n > 14 ? 2 : n / 10), 4, 0x33);
+            if (n >= 20 && n < 23) put(p, SMOKE + n - 20, -1, 0x3E);
+        }
+        if (shown(p, 5)) return;
+    }
+}
+
+/* 27b6:1a66: the halves of the Staff are brought together and mend. */
+static void mend(Show *p)
+{
+    enum { DARK = 56, STAFF, HEAD, TWIST, WHOLE = 62, GLOW, BOLTS, BURST = 67, SPLINTER, CHIP, FAR = 0x60 };
+    uint32_t seed = 1;
+    int turned = 0;
+    for (int i = 0; i < FAR + 1 + 90 + 30; i++) {
+        int apart = i < FAR ? FAR - i : 0, n = i - FAR - 1, flash = n - 90;
+        for (int k = 0; k < 6; k++) slip(p, DARK, 0, k * 29, 0, p->w);
+        if (n < 89) {
+            slip(p, BURST, 2, 0x4E + apart, 0, p->w)->how = turned ? MIRROR : PLAIN;
+            if ((n < 0 ? apart : n) % 3 == 0) turned ^= 1;
+        }
+        slip(p, STAFF, 8, -apart, 0, p->w);
+        if (n < 30) slip(p, SPLINTER, 0xB, 0x57 - apart, 0, p->w);
+        slip(p, HEAD, 5, 0x5C + apart, 0, p->w);
+        if (n < 30) slip(p, CHIP, 9, 0x5C + apart, 0, p->w);
+        else put(p, flash >= 0 ? WHOLE : TWIST + n / 15 - 2, 0xA, 0x55);
+        if (flash == 29) put(p, GLOW, 5, 0);
+        else if (flash >= 0) put(p, BOLTS + dice(&seed) % 3, 0, 0);
+        if (shown(p, flash == 29 ? 5 + 108 : flash >= 0 ? 5 : n == 89 ? 18 : AT_ONCE)) return;
+    }
+}
+
+/* 27b6:1780: Rukn pours out of his bottle. */
+static void djinn(Show *p)
+{
+    enum { DARK = 90, BOTTLE, BODY, ARM, SMOKE, PUFF, CLOUD, CURL, TAIL, BOTTLED = 0x18 };
+    put(p, DARK, 0, 0);
+    put(p, BOTTLE, BOTTLED, 0);
+    if (shown(p, 54)) return;
+    for (int i = 0; i < 80; i++) {
+        Put *q[3] = { NULL, NULL, NULL };
+        put(p, DARK, 0, 0);
+        if (i < 15) q[0] = put(p, PUFF, 8, 0xD);
+        else if (i < 30) q[0] = put(p, CLOUD, 2, 0xB);
+        else if (i < 45) { q[0] = put(p, CURL, 6, 0x11); q[1] = put(p, TAIL, 6, 0x1B); }
+        else { q[0] = put(p, ARM, 6, 18); q[1] = put(p, SMOKE, 6, 37); q[2] = put(p, BODY, 2, 53); }
+        for (int k = 0; k < 3; k++) if (q[k]) { q[k]->how = WAVE; q[k]->phase = (k == 1 ? -i : i) & 7; }
+        put(p, BOTTLE, BOTTLED, 0);
+        if (shown(p, AT_ONCE)) return;
+    }
+}
+
+/* 27b6:11ae: Honorah is given the antidote, and wakes. */
+static void antidote(Show *p)
+{
+    enum { ASLEEP = 70, VIAL, SWALLOW = 74, THROAT, EYES, AWAKE = 123, SLID = 0x28, OUT = 0x48, SECOND = 18 };
+    put(p, ASLEEP, 0, 0);
+    if (shown(p, SECOND)) return;
+    for (int x = OUT; x >= SLID; x--) {
+        put(p, ASLEEP, 0, 0);
+        slip(p, VIAL, 0x13, x, 0, p->w);
+        if (shown(p, AT_ONCE)) return;
+    }
+    for (int i = 0; i < 5; i++) {
+        put(p, ASLEEP, 0, 0);
+        put(p, VIAL + (i < 3 ? i : 5 - i), 0x13, SLID);
+        if (shown(p, SECOND)) return;
+    }
+    for (int x = SLID; x <= OUT; x++) {
+        put(p, ASLEEP, 0, 0);
+        slip(p, VIAL, 0x13, x, 0, p->w);
+        if (shown(p, AT_ONCE)) return;
+    }
+    for (int i = 0; i < 3; i++) {
+        put(p, ASLEEP, 0, 0);
+        put(p, SWALLOW, 0x1E, 0x26);
+        if (i == 1) put(p, THROAT, 0x28, 0x20);
+        if (shown(p, SECOND)) return;
+    }
+    for (int open = 1; open <= 32; open *= 2) { /* she blinks, longer each time */
+        put(p, ASLEEP, 0, 0);
+        if (shown(p, 3)) return;
+        put(p, ASLEEP, 0, 0);
+        put(p, EYES, 0x11, 0x1B);
+        if (shown(p, open)) return;
+    }
+    put(p, ASLEEP, 0, 0);
+    put(p, AWAKE, 2, 4);
+    shown(p, 72);
+}
+
+/* 27b6:06f9: Kern forges, and now and then wipes his brow. */
+static void smith(Show *p)
+{
+    enum { FORGE = 99, STRIKE, WIPE = 102, ARM };
+    for (int i = 0, wipe = 0, n = 0; ; i++) {
+        put(p, FORGE, 0, 0);
+        if (wipe) {
+            put(p, WIPE, 0xC, 0);
+            if (n) put(p, ARM, 0xA, 0x18);
+            if (++n == 4) { wipe = n = 0; if (i > 50) { shown(p, 5); return; } }
+        } else {
+            put(p, STRIKE + n, 1, 0);
+            if (++n == 2) { n = 0; wipe = i == 25 || i == 26 || i > 50; }
+        }
+        if (shown(p, 5)) return;
+    }
+}
+
+/* 27b6:048f: Murchad sews a boot. */
+static void cobbler(Show *p)
+{
+    enum { MAN = 104, HAND, THREAD, KNEE = 108, X = 0x18 };
+    uint32_t seed = 9;
+    for (int y = 0x17; y > 0xE; y--) {
+        put(p, MAN, 0, 0);
+        put(p, HAND, y, X);
+        put(p, KNEE, 0x23, X);
+        if (shown(p, AT_ONCE)) return;
+    }
+    for (int i = 0, pull = 0, y = 0, back = 0, arm = 0, over = 0; !over; i++) {
+        put(p, MAN, 0, 0);
+        if (pull) {
+            put(p, HAND, y, X);
+            put(p, KNEE, 0x23, X);
+            if (y < 0x14) { y += back ? 1 : -2; back ^= 1; } else y--;
+            if (y == 0xE) { pull = 0; over = i > 75; }
+        } else {
+            put(p, THREAD + arm, 0x21, X);
+            arm ^= 1;
+            if (dice(&seed) < 10) { pull = 1; y = 0x19; over = i > 75; }
+        }
+        if (shown(p, (pull ? AT_ONCE : 6 - dice(&seed) % 3) + (over ? 18 : 0))) return;
+    }
+}
+
+/* 27b6:00e3: Padrake mends the blade: a drop falls, and it shines. */
+static void blade(Show *p)
+{
+    enum { MAN = 109, LADLE, DROP, STAR, SPLASH = 117, GLOW };
+    put(p, MAN, 0, 0);
+    if (shown(p, 54)) return;
+    for (int round = 0; round < 3; round++) {
+        for (int i = 0; i < 18; i++) {
+            put(p, MAN, 0, 0);
+            if (i < 9) {
+                put(p, LADLE, 0x28, 0x24);
+                if (i >= 3) put(p, DROP, 0x33 + (i - 3) * 3, 0x25);
+            } else {
+                int fade = i >= 14, big = fade ? 17 - i : i - 9; /* 0 to 4 and back */
+                if (fade ? i < 17 : i > 10) put(p, GLOW + (fade ? big - 1 : big - 2), 0x16, 0xB);
+                for (int k = 0; k <= big && k < 4; k++) {
+                    Put *q = put(p, SPLASH, 0x3F, 0xF);
+                    q->how = ONE;
+                    q->phase = fade ? big - k : k;
+                }
+                slip(p, STAR + big, 0x3A, 0x1A, 0, p->w)->how = fade ? MIRROR : PLAIN;
+            }
+            if (shown(p, i < 3 ? 3 : i < 9 ? AT_ONCE : 1)) return;
+        }
+        put(p, MAN, 0, 0);
+        if (shown(p, 54)) return;
+    }
+}
+
+/* How far line r of smoke or molten metal is pushed aside. */
+static int wave(int pic, int r, int u)
+{
+    enum { MOLTEN = 42, MOLTEN_END = 44, RUKN = 92 };
+    if (pic >= MOLTEN && pic <= MOLTEN_END) return (u & 3) == 3 ? 0 : (u & 3) - 1;
+    if (pic == RUKN && r < 0x17) u = 2; /* his head and chest are still, his middle nearly */
+    else if (pic == RUKN && r < 0x28) { u = u / 2 + 2; if (u > 3) u = 7 - u; }
+    return u < 2 ? 0 : u < 4 ? u - 1 : u < 6 ? 3 : 8 - u;
+}
+
+static void put_draw(Screen *s, Game *g, const Put *q, int x, int y)
+{
+    const Image *im = game_image(g, g->art_effect + q->pic);
+    int one = q->how == ONE && im;
+    for (int r = 0; im && r < (one ? im->h : lines(im)); r++) {
+        int by = 0, u = (r + q->phase) & (q->how == GHOST ? 15 : 7);
+        if (q->how == GHOST) { /* the head sways less than the rest */
+            if (r < q->top) continue;
+            by = r < 30 ? (u < 3 ? -1 : u >= 8 && u < 11) : (u < 3 ? 0 : u < 8 ? u - 2 : u < 11 ? 6 : 16 - u) - 3;
+        } else if (q->how == WAVE) by = wave(q->pic, r, u);
+        for (int c = 0; c < im->w; c++) {
+            int p = pixel(im, c, one ? q->phase * im->h + r : r), at = q->x + by + (q->how == MIRROR ? im->w - 1 - c : c);
+            if (p != CLEAR && at >= q->left && at < q->right) dot(s, x + at, y + q->y + r, p);
+        }
+    }
+}
+
+/* DS:0b88, and the program for each. */
+static const struct { uint8_t w, h; void (*play)(Show *); } acts[] = {
+    [EFFECT_FALL] = { 56, 96, NULL }, [EFFECT_GHOST] = { 80, 80, ghost }, [EFFECT_PRISONER] = { 48, 112, prisoner },
+    [EFFECT_GATES] = { 120, 88, gates }, [EFFECT_ARMOURER] = { 104, 64, armourer }, [EFFECT_SEALS] = { 72, 80, NULL },
+    [EFFECT_MEND] = { 152, 32, mend },
+    [EFFECT_DJINN] = { 96, 80, djinn }, [EFFECT_ANTIDOTE] = { 72, 64, antidote }, [EFFECT_SMITH] = { 72, 80, smith },
+    [EFFECT_COBBLER] = { 72, 88, cobbler }, [EFFECT_BLADE] = { 72, 80, blade },
+};
+enum { ACTS = sizeof acts / sizeof acts[0] };
+
+int effect_known(int effect) { return effect > 0 && effect < ACTS && acts[effect].w; }
+
 int effect_ticks(int effect)
 {
-    return effect == EFFECT_FALL ? 45 : effect == EFFECT_SEALS ? SLIDE_AT + SLIDE + SEALS_WAIT : effect >= EFFECT_SPHERE ? FLASH_STEPS * FLASH_STEP : 0;
+    if (effect == EFFECT_FALL) return 45;
+    if (effect == EFFECT_SEALS) return SLIDE_AT + SLIDE + SEALS_WAIT;
+    if (effect >= EFFECT_SPHERE) return FLASH_STEPS * FLASH_STEP;
+    if (!effect_known(effect)) return 0;
+    Show p = { EVER, 0, 0, acts[effect].w, { { 0 } } };
+    acts[effect].play(&p);
+    return (int)p.spent;
 }
 
 int effect_framed(int effect, int *w, int *h)
 {
-    *w = effect == EFFECT_FALL ? 56 : 72; /* DS:0b88 */
-    *h = effect == EFFECT_FALL ? 96 : 80;
+    *w = effect_known(effect) ? acts[effect].w : 72;
+    *h = effect_known(effect) ? acts[effect].h : 80;
     return effect < EFFECT_SPHERE;
 }
 
@@ -110,7 +437,13 @@ void effect_draw(Screen *s, Game *g, int effect, double t, int x, int y)
 {
     int w, h;
     if (!effect_framed(effect, &w, &h)) { flash(s, g, effect - EFFECT_SPHERE, t, x, y); return; }
+    if (!effect_known(effect)) return;
     frame_draw(s, g, x - 8, y - 8, w / 8 + 2, h / 8 + 2, 7);
     if (effect == EFFECT_FALL) picture(s, g, PIC_FALL + (int)(t / 5) % 3, x, y, 0); /* 27b6:3740 */
-    else seals(s, g, t, x, y);
+    else if (effect == EFFECT_SEALS) seals(s, g, t, x, y);
+    else {
+        Show p = { t, 0, 0, w, { { 0 } } };
+        acts[effect].play(&p);
+        for (int i = 0; i < p.n; i++) put_draw(s, g, &p.put[i], x, y);
+    }
 }

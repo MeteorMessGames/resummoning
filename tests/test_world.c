@@ -869,6 +869,85 @@ static void test_create(Game *g, const char *path)
     hud_close(&hud);
 }
 
+/* Gives the hero one of these and puts it in a slot. */
+static int hold(World *w, int slot, int type) { w->pack[slot] = (int16_t)rules_new_item(w, type); return w->pack[slot] >= 0; }
+
+static void be_quiet(World *w) { while (w->talk.show) talk_stop(w, 1); }
+
+/* Talks to somebody about everything until a picture comes up. Returns it. */
+static int show_of(World *w, int id, int who)
+{
+    talk_start(w, id, who);
+    for (int n = 0; n < 80 && w->talk.show && !w->effect; n++) {
+        int k = -1;
+        if (w->talk.show != TALK_ASK) { talk_next(w); continue; }
+        for (int i = 0; i < TOPICS && k < 0; i++) k = w->talk.topic[i];
+        if (k < 0 || !talk_word(w, k)) break;
+    }
+    int effect = w->effect;
+    be_quiet(w);
+    return effect;
+}
+
+/* Pictures in the middle of a talk, and talks begun by things. */
+static void test_shows(Game *g)
+{
+    static World w;
+    static const struct { uint8_t id, effect, bring[8]; } who[] = {
+        { 17, EFFECT_PRISONER, { 214 } }, { 20, EFFECT_ARMOURER, { 154, 155, 156 } }, { 22, EFFECT_ANTIDOTE, { 213 } },
+        { 26, EFFECT_BLADE, { 166, 167, 9, 9, 9, 9 } }, { 40, EFFECT_COBBLER, { 206, 9, 9, 9, 9, 9, 9 } },
+        { 54, EFFECT_SMITH, { 249, 250, 9, 9, 9, 9, 9 } }, { 58, EFFECT_GATES, { 185 } }, { 62, EFFECT_GHOST, { 0 } } };
+    for (int e = EFFECT_FALL; e <= EFFECT_BLADE; e++) CHECK(!effect_known(e) || (effect_ticks(e) >= 40 && effect_ticks(e) <= 520));
+    for (size_t i = 0; i < sizeof who / sizeof who[0]; i++) {
+        CHECK(world_open(&w, g) == 0);
+        world_go(&w, 1, 22, 24);
+        for (int k = 0; k < 8 && who[i].bring[k]; k++) CHECK(hold(&w, k, who[i].bring[k]));
+        if (who[i].effect == EFFECT_GATES) { hold(&w, SLOT_BODY, 186); hold(&w, SLOT_HEAD, 187); } /* the messenger's things */
+        int c = 0, shown = 0;
+        while (c < w.fight.count && w.fight.c[c].id != who[i].id) c++;
+        CHECK(c < w.fight.count);
+        for (int again = 0; again < 2 && !shown; again++) shown = show_of(&w, who[i].id, c);
+        CHECK(shown == who[i].effect && w.effect_who == c + 1);
+        world_close(&w);
+    }
+    CHECK(world_open(&w, g) == 0);
+    world_go(&w, 1, 22, 24);
+    CHECK(hold(&w, 0, 215) && !magic_use(&w, 0) && w.talk.show && w.effect == EFFECT_DJINN && w.effect_who == -1);
+    listen(&w);
+    be_quiet(&w);
+    CHECK(w.pack[0] >= 0 && !magic_use(&w, 0)); /* he waits in his bottle until he is asked for something */
+    listen(&w);
+    CHECK(talk_word(&w, talk_keyword(&w, "wish")));
+    listen(&w);
+    CHECK(talk_word(&w, talk_keyword(&w, "cloak")));
+    be_quiet(&w);
+    CHECK(in_pack(&w, 133) >= 0 && in_pack(&w, 215) < 0);
+    CHECK(hold(&w, 1, 158) && !magic_use(&w, 1) && w.talk.id == TALK_SKULLS && in_pack(&w, 158) >= 0);
+    be_quiet(&w);
+    CHECK(hold(&w, 2, 1) && magic_use(&w, 2) == 2);
+    w.no = 33;
+    CHECK(!magic_use(&w, 2) && w.talk.id == TALK_PALIMPSEST && w.talk.show);
+    be_quiet(&w);
+    w.no = 1;
+    /* the Staff of Summoning */
+    w.magic.points = w.magic.points_max = 100;
+    w.magic.ready[19] = 2;
+    w.magic.chosen[1] = 9;
+    w.effect = 0;
+    hold(&w, SLOT_RIGHT, 216);
+    w.pack[SLOT_LEFT] = -1;
+    magic_cast(&w, 1);
+    CHECK(!w.magic.casting && w.magic.ready[19] == 2);
+    hold(&w, SLOT_LEFT, 217);
+    magic_cast(&w, 1);
+    CHECK(w.magic.casting);
+    for (int i = 0; i < 60 && w.magic.casting; i++) magic_turn(&w);
+    CHECK(w.effect == EFFECT_MEND && w.pack[SLOT_LEFT] < 0 && w.item[w.pack[SLOT_RIGHT]].type == 218 && w.talk.id == TALK_WEAVER && w.talk.show);
+    be_quiet(&w);
+    CHECK(w.story.var[32] == 2);
+    world_close(&w);
+}
+
 int main(int argc, char **argv)
 {
     static Game g;
@@ -1027,7 +1106,7 @@ int main(int argc, char **argv)
     game_close(&g);
     }
     if (part != 1 && !game_open(&g, argv[1])) {
-        if (part != 3) { test_talk(&g); test_magic(&g); test_speed(&g); test_rocks(&g, path); test_gear(&g, path); test_floors(&g); test_quest(&g, path); test_create(&g, path); }
+        if (part != 3) { test_talk(&g); test_shows(&g); test_magic(&g); test_speed(&g); test_rocks(&g, path); test_gear(&g, path); test_floors(&g); test_quest(&g, path); test_create(&g, path); }
         if (part != 2) test_fight(&g);
         game_close(&g);
     }

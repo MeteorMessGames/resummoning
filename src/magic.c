@@ -11,7 +11,8 @@ enum { TEXT_NO_POINTS = 0x29, TEXT_HANDS_UNDER = 0x71, TEXT_CLASS = 0x2A, TEXT_D
        TEXT_NO_SPELLS = 0x61, TEXT_WEAPONS = 0x62, TEXT_WEAPONS_MORE = 0x63, TEXT_WEAPONS_LOST = 0x64, TEXT_MAGIC = 0x65,
        TEXT_MAGIC_MORE = 0x66, TEXT_MAGIC_LOST = 0x67, TEXT_FORGOT = 0x68, TEXT_NO_FLASK = 0x6C, TEXT_NO_WALL_ROOM = 0x6A,
        TEXT_MEND = 0x6D, TEXT_CREATED = 0x6E, TEXT_NO_GATEWAY = 0x6F, TEXT_GAIN = 0x7B, TEXT_LOSE = 0x7C, TEXT_NO_CREATURE = 0x89,
-       TEXT_RAGE_MORE = 0x92, TEXT_KANO_WALL = 0x93 };
+       TEXT_RAGE_MORE = 0x92, TEXT_KANO_WALL = 0x93, TEXT_EBON = 0x90 };
+enum { HALF_STAFF = 216, STAFF = 218, STAFF_STORY = 32 };
 
 /* INIT: 40 costs, 40 x 3 dice, 40 x 9 letters. */
 enum { INIT_COST = 0xA4F, INIT_DICE = 0xA77, INIT_SIGNS = 0xAEF };
@@ -314,6 +315,32 @@ static void liquify(World *w)
     rules_text(w, TEXT_CREATED, name);
 }
 
+/* CODE.2 1f74:0fea: a half of the Staff of Summoning in each hand. */
+static int halves(const World *w)
+{
+    int r = w->pack[SLOT_RIGHT], l = w->pack[SLOT_LEFT];
+    if (r < 0 || l < 0) return 0;
+    r = w->item[r].type;
+    l = w->item[l].type;
+    return (r == HALF_STAFF && l == HALF_STAFF + 1) || (l == HALF_STAFF && r == HALF_STAFF + 1);
+}
+
+/* CODE.2 1f74:1034: Shadow Weaver notices at once. */
+static void mend(World *w)
+{
+    if (!halves(w)) { rules_text(w, TEXT_MEND, NULL); return; }
+    int staff = rules_new_item(w, STAFF);
+    if (staff < 0) return;
+    practise(w, SORCERY, 20);
+    rules_free_item(w, w->pack[SLOT_RIGHT]);
+    rules_free_item(w, w->pack[SLOT_LEFT]);
+    w->pack[SLOT_RIGHT] = (int16_t)staff;
+    w->pack[SLOT_LEFT] = -1;
+    w->effect = EFFECT_MEND;
+    w->story.var[STAFF_STORY] = 1;
+    talk_start(w, TALK_WEAVER, -1);
+}
+
 /* CODE.2 1f74:1226: what would make the spell pointless. Nothing is spent then. */
 static int possible(World *w, int spell)
 {
@@ -323,8 +350,8 @@ static int possible(World *w, int spell)
     case SPELL_TELEPORT: if (!find_tile(w, 0x22, &r, &c)) no = TEXT_NOWHERE; break;
     case 17: { int any = 0; for (int i = 0; i < BLOCKS_MAX; i++) any |= w->magic.block[i].live && w->magic.block[i].level == w->no; if (!any) no = TEXT_NO_SPELLS; break; }
     case 18: if (!gate_room(w, &r, &c)) no = TEXT_NO_GATEWAY; break;
-    case 19: no = TEXT_MEND; break;           /* these two need more of the game */
-    case 25: no = TEXT_NO_CREATURE; break;
+    case 19: if (!halves(w)) no = TEXT_MEND; break;
+    case 25: no = TEXT_NO_CREATURE; break;    /* needs more of the game */
     case 30: if (flask_hand(w) < 0) no = TEXT_NO_FLASK; break;
     case 31: if (!w->fight.poisoned) no = TEXT_NOT_POISONED; break;
     case 32: if (!w->fight.tired) no = TEXT_RESTED; break;
@@ -395,6 +422,7 @@ static void effect(World *w, int spell, int power, int by_hero)
         w->story.gate[1] = (uint8_t)r;
         w->story.gate[2] = (uint8_t)c;
         break;
+    case 19: mend(w); break;
     case 20: practise(w, ENCHANTRY, 1); rules_text(w, TEXT_FREEZE, NULL); monsters_freeze(w, power * 10 + 100); break;
     case 21: practise(w, ENCHANTRY, 1); rules_text(w, TEXT_LIGHT_SHIELD, NULL); run_for(w, T_LIGHT_SHIELD, power); break;
     case 22: practise(w, ENCHANTRY, 1); rules_text(w, TEXT_FIRE_SHIELD, NULL); run_for(w, T_FIRE_SHIELD, power); break;
@@ -585,7 +613,13 @@ int magic_power(World *w, int slot)
     int item = w->pack[slot], fx = info(w, item)[OB_ICON + 2], timer = -1;
     if (m->casting) return 0;
     switch (fx) {
-    case 34: return 2;
+    case 34: /* the palimpsest. 2: open the map */
+        if (w->no == 19) { rules_text(w, TEXT_EBON, NULL); return 0; }
+        if (w->no >= 33 && w->no <= 35) { talk_start(w, TALK_PALIMPSEST, -1); return 0; }
+        return 2;
+    case 81: talk_start(w, TALK_RUKN, -1); return 0;
+    case 82: talk_start(w, TALK_WARMONGER, -1); return 0;
+    case 83: case 84: case 85: case 86: case 87: case 88: case 89: case 90: talk_start(w, TALK_SKULLS + fx - 83, -1); return 0;
     case 1: case 2: case 3:
         if (m->points >= m->points_max) { rules_text(w, TEXT_POINTS_FULL, NULL); return 0; }
         m->points += fx == 1 ? dice(w, 2, 6) : fx == 2 ? dice(w, 4, 6) : m->points_max;

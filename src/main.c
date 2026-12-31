@@ -281,7 +281,7 @@ static void place(App *a)
 
 static void slide(App *a, double to);
 
-/* CODE.2 0048:9d35: a picture by the hero as drawn last, or a flash over a square. */
+/* CODE.2 0048:9d35: a picture by the hero or somebody else as drawn last, or a flash over a square. */
 static void begin_effect(App *a)
 {
     World *w = &a->world;
@@ -290,6 +290,12 @@ static void begin_effect(App *a)
     a->effect_t = 0;
     w->effect = EFFECT_NONE;
     if (effect_framed(a->effect, &width, &height)) {
+        if (w->effect_who > 0) {
+            const Creature *c = &w->fight.c[w->effect_who - 1];
+            x = c->y - c->x - (int)floor(a->seen_x);
+            y = (c->x + c->y) / 2 - 16 - (int)floor(a->seen_y);
+        } else if (w->effect_who < 0 && a->classic) { x = 100; y = 10; } /* the original's place for them */
+        else if (w->effect_who < 0) { x = (a->view_w - width) / 2; y = (a->view_h - a->hud_lines - height) / 2; }
         int right = a->view_w - 8 - width, low = (a->classic ? 128 : a->view_h - a->hud_lines) - 8 - height;
         x = x > right ? right : x;
         y = y > low ? low : y;
@@ -301,6 +307,7 @@ static void begin_effect(App *a)
     }
     a->effect_x = x;
     a->effect_y = y;
+    w->effect_who = 0;
     if (a->classic) slide(a, 0);
 }
 
@@ -2527,7 +2534,7 @@ static void draw(App *a)
     else { draw_panel(a); if (!a->classic) draw_keys(a); }
     if (!a->map_open && !a->menu_open) { draw_slot_label(a); draw_carried(a); }
     if (a->memo_open) draw_memo(a);
-    if (a->talk_open) draw_talk(a);
+    if (a->talk_open && !a->effect) draw_talk(a);
     if (a->page[0]) draw_speech(a, a->page);
     else if (a->toast_left > 0 && !a->menu_open && !a->talk_open && !(a->memo_open && !a->classic) && !fits_strip(a)) draw_note(a, a->toast);
     if (a->world.fight.dead && !a->effect) draw_death(a);
@@ -2563,6 +2570,7 @@ static void talk_shown(App *a)
     a->talk_typed[0] = 0;
     a->talk_seed += 37;
     if (t->show == TALK_SAY) { snprintf(a->said, sizeof a->said, "%s", t->text); a->said_face = t->face; }
+    if (a->world.effect) begin_effect(a); /* before the window that comes after it */
     if (t->show) return;
     a->talk_open = 0;
     a->hold = 1e9;
