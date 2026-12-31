@@ -1,0 +1,37 @@
+/* The player's own game folder, opened and ready to use. */
+#ifndef GAME_H
+#define GAME_H
+#include "level.h"
+
+typedef struct {
+    Archive res, levels, text;
+    uint8_t palette[768];       /* 8-bit RGB */
+    uint8_t *init;              /* INIT: tuning numbers and picture bases */
+    size_t init_len;
+    int art_tiles, art_hero, art_npc, art_decor;
+    int start_level, start_row, start_col;
+    uint8_t edge[20];           /* which wall ends each wall shape has */
+    WallRules walls;
+    Image *cache;               /* one per RESOURCE entry, loaded on demand */
+    uint8_t *cached;
+} Game;
+
+/* Returns NULL on success, or a message for the player. */
+const char *game_open(Game *g, const char *folder);
+void game_close(Game *g);
+const Image *game_image(Game *g, int id);
+
+typedef struct { int w, h; uint8_t *px; } Screen;
+
+void draw_image(Screen *s, Game *g, int id, int frame, int x, int y);
+
+typedef struct { int row, col; int dx, dy; int facing, step; } Hero;
+
+/* Draws the lit part of the level with world point (camx, camy) at top left. */
+void draw_level(Screen *s, Game *g, const Level *lv, const Hero *hero, int camx, int camy);
+
+/* World pixel position of a square's top left corner. */
+static inline int square_x(int row, int col) { return (col - row) * 32; }
+static inline int square_y(int row, int col) { return (col + row) * 16; }
+
+#endif

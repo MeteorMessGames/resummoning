@@ -30,3 +30,27 @@ Encodings (`CODE.2` 1b78:238c):
 - 1: PackBits-style runs. `n >= 0`: copy n+1 bytes; `n < 0`: repeat next byte 1-n times
 - 3: LZSS, 4 KB window filled with 0xFE, first write at 0xFEE. Flag bits LSB
   first, 1 = literal. A match is `lo`, `hi<<4 | len-3`
+
+## COLORS
+One byte (0x80), then eight 256-colour palettes of 6-bit RGB. The game uses the first.
+
+## LEVELS
+Same archive layout; 41 levels. Each level:
+- `u8 height`, `u8 width`, then 32 `u16` art numbers. The first six are walls,
+  floor, stairs/pits, gates, plates and doorways, relative to the tile art base
+  from INIT. Words 6-9 are the wall decoration sets.
+- `height * width` tile bytes. 0x00-0x0E walls, 0x17-0x28 floor kinds, 0xFF rock.
+- Square records until row or column is 0xFF: `row, col, n, n item bytes, flag,
+  type`, then 0-5 bytes by type (table in `src/level.c`).
+- Two blocks, each `u16 length` + data. Not decoded yet.
+
+All 41 levels parse to the last byte.
+
+## INIT (3210 bytes)
+Starts with `u16` art bases (word 9 hero, 11 tiles, 12 NPC, 13 decorations).
+The last 51 bytes: 16 direction steps, 11 unknown, 20 wall edge flags, then
+start level, row, column, and one unused byte.
+
+## Tables inside CODE.2
+DS:0 is at file offset 0x25660. Wall reshaping: DS:0578 (3x15), DS:05A5 (18x10),
+DS:0659 (13).
