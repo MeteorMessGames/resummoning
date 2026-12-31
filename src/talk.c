@@ -279,13 +279,6 @@ static void begin(World *w, int id, int who)
     if (!t->show) talk_next(w);
 }
 
-static void travel(World *w, int level, int row, int col)
-{
-    rules_weigh(w, w->no, w->row, w->col, -HERO_WEIGHT);
-    world_go(w, level, row, col);
-    rules_weigh(w, w->no, w->row, w->col, HERO_WEIGHT);
-}
-
 /* CODE.2 0048:92a1 */
 static void finish(World *w)
 {
@@ -295,8 +288,8 @@ static void finish(World *w)
     t->show = TALK_NONE;
     t->leave = 0;
     const uint8_t *home = w->story.home;
-    if (leave == CITADEL && w->count > 0x25) travel(w, 0x25, 0x3D, 0x1E);
-    else if (leave == 1 && home[1] && home[0] < w->count) travel(w, home[0], home[1], home[2]);
+    if (leave == CITADEL && w->count > 0x25) rules_travel(w, 0x25, 0x3D, 0x1E);
+    else if (leave == 1 && home[1] && home[0] < w->count) rules_travel(w, home[0], home[1], home[2]);
     if (!t->next_count) return;
     int id = t->next[0];
     memmove(t->next, t->next + 1, sizeof t->next - sizeof t->next[0]);

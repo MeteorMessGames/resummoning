@@ -3,8 +3,10 @@
 #ifndef WORLD_H
 #define WORLD_H
 #include "game.h"
+#include "gear.h"
 #include "magic.h"
 #include "monsters.h"
+#include "rocks.h"
 #include "talk.h"
 
 enum { LEVELS_MAX = 64, ITEMS_MAX = 6000, PACK_MAX = 48, HERO_WEIGHT = 100 };
@@ -32,6 +34,9 @@ typedef struct World {
     Magic magic;
     Fight fight;
     Story story;
+    Rock rock[ROCKS_MAX];
+    int rock_count;
+    int bumped, heavy;           /* not saved: clock ticks until a push counts again; the hero is pushing a pillar */
     Talk talk;                   /* not saved */
     int turn;                    /* clock ticks saved up for the hero's next turn */
     int moved;                   /* the rules moved the hero: 1 same level, 2 new level */
@@ -49,11 +54,12 @@ enum { CLOCK_RATE = 182 };                      /* the original's clock: ticks i
 void world_tick(World *w);                      /* two clock ticks: gates slide */
 
 int world_blocked(const World *w, int row, int col); /* does a magic wall stand here? */
+int world_walkable(const World *w, int row, int col); /* for the hero, who may levitate */
 
 /* Archways, ladders: walking against the square in direction dr, dc. Returns 1 if it led somewhere. */
 int world_push(World *w, int row, int col, int dr, int dc);
 
-enum { USE_NONE, USE_SIGN, USE_LADDER, USE_LEVER, USE_SLOT, USE_ARCH, USE_TAKE };
+enum { USE_NONE, USE_SIGN, USE_LADDER, USE_LEVER, USE_SLOT, USE_ARCH, USE_TAKE, USE_PUSH };
 int world_use_kind(World *w, int row, int col);  /* what using this square would do */
 void world_use(World *w, int row, int col);
 int world_take(World *w, int row, int col, int item); /* item -1: the top one. Returns pack slot or -1 */

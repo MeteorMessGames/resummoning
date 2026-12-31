@@ -173,6 +173,7 @@ int world_open(World *w, Game *g)
     }
     magic_start(w);
     monsters_start(w, 1);
+    rocks_start(w);
     story_start(w);
     return 0;
 }
@@ -186,7 +187,9 @@ void world_close(World *w)
 
 Level *world_level(World *w) { return w->levels[w->no]; }
 
-static void leave(World *w) { weigh(w, w->row, w->col, -HERO_WEIGHT); }
+int rules_hero_weight(const World *w) { return w->story.aloft ? 0 : HERO_WEIGHT; }
+
+static void leave(World *w) { weigh(w, w->row, w->col, -rules_hero_weight(w)); }
 
 /* The hero stands in the middle of their square. */
 static void centre(World *w) { w->hx = w->row * 32 + 8; w->hy = w->col * 32 - 8; }
@@ -196,7 +199,7 @@ void world_go(World *w, int level, int row, int col)
     if (level < 0 || level >= w->count) return;
     Level *to = w->levels[level];
     if (row < 0 || col < 0 || row >= to->h || col >= to->w) return;
-    if (level != w->no) monsters_leave(w);
+    if (level != w->no) { monsters_leave(w); w->story.gate[1] = 0; } /* CODE.2 1f74:01a9: a gateway closes behind the hero */
     w->moved = level == w->no ? 1 : 2;
     memset(w->magic.bolt, 0, sizeof w->magic.bolt);
     w->no = level;
@@ -206,13 +209,17 @@ void world_go(World *w, int level, int row, int col)
     w->dirty = 1;
 }
 
+void rules_travel(World *w, int level, int row, int col)
+{
+    leave(w);
+    world_go(w, level, row, col);
+    weigh(w, w->row, w->col, rules_hero_weight(w));
+}
+
 static void follow_link(World *w, const Square *s)
 {
     const uint8_t *b = world_level(w)->links[s->value].b;
-    int level = b[1], row = b[2], col = b[3];
-    leave(w);
-    world_go(w, level, row, col);
-    weigh(w, w->row, w->col, HERO_WEIGHT);
+    rules_travel(w, b[1], b[2], b[3]);
 }
 
 /* CODE.2 0048:435f: where a portal leads; it swaps between two targets each time. */
@@ -232,6 +239,8 @@ static int open_portal(const Level *lv, int row, int col)
 
 static int inside(const Level *lv, int row, int col) { return row >= 0 && col >= 0 && row < lv->h && col < lv->w; }
 
+int rules_portal_turn(World *w, int row, int col) { return world_level(w)->links[world_level(w)->sq[row][col].value].b[0] >> 4 & 7; }
+
 int rules_portal(World *w, int *row, int *col)
 {
     Level *lv = world_level(w);
@@ -247,11 +256,11 @@ int rules_portal(World *w, int *row, int *col)
 /* Things that happen to a hero standing on (row, col). */
 static void arrive(World *w)
 {
-    for (int guard = 0; guard < 16; guard++) {
+    for (int guard = 0; guard < 16 && !w->story.aloft; guard++) {
         Level *lv = world_level(w);
         const Square *s = &lv->sq[w->row][w->col];
         int t = lv->tile[w->row][w->col];
-        if (t == 0x26 && (s->flags & SQ_LINK)) { follow_link(w, s); continue; }
+        if ((t == 0x25 || t == 0x26) && (s->flags & SQ_LINK)) { follow_link(w, s); continue; }
         if (!open_portal(lv, w->row, w->col)) return;
         int r = w->row, c = w->col;
         portal_step(lv, s, &r, &c);
@@ -266,6 +275,19 @@ static void arrive(World *w)
     }
 }
 
+void rules_land(World *w)
+{
+    weigh(w, w->row, w->col, HERO_WEIGHT);
+    arrive(w);
+}
+
+int world_walkable(const World *w, int row, int col)
+{
+    const Level *lv = w->levels[w->no];
+    if (world_blocked(w, row, col)) return 0;
+    return level_walkable(lv, row, col) || (w->story.aloft && inside(lv, row, col) && lv->tile[row][col] == 0x25);
+}
+
 void world_enter(World *w, int row, int col)
 {
     if (row == w->row && col == w->col) return;
@@ -273,7 +295,7 @@ void world_enter(World *w, int row, int col)
     w->row = row;
     w->col = col;
     centre(w);
-    weigh(w, row, col, HERO_WEIGHT);
+    weigh(w, row, col, rules_hero_weight(w));
     arrive(w);
 }
 
@@ -366,9 +388,11 @@ static void run_script(World *w, int n)
             for (int i = 0; i < l->thing_count; i++)
                 if (l->things[i].row == row && l->things[i].col == col) l->things[i].value = p[3];
             break;
+        case 5: case 6: case 7: rocks_script(w, p[0], row, col, p[3]); break;
+        case 9: magic_trap(w, p[3], row, col, p[4]); break;
         case 10: if (s->flags & SQ_PLATE) l->plates[s->value].want = p[3]; break;
         case 11: { int it = rules_new_item(w, p[3]); if (it >= 0) rules_put_item(w, w->no, row, col, it); break; }
-        default: break; /* 5-9 need monsters, boulders and missiles */
+        default: break; /* 8 shoots an item; no level uses it */
         }
     }
     script_depth--;
@@ -377,10 +401,13 @@ static void run_script(World *w, int n)
 /* CODE.2 0048:2f36 */
 void world_tick(World *w)
 {
+    gear_changed(w);
     magic_tick(w);
     int delay = hero_delay(w), was = w->no;
     for (w->turn += 2; w->turn >= delay && w->no == was; w->turn -= delay) hero_turn(w);
     monsters_tick(w);
+    rocks_tick(w);
+    if (w->no == was) gateway_tick(w);
     Level *lv = world_level(w);
     for (int i = 0; i < lv->gate_count; i++) {
         Gate *g = &lv->gates[i];
@@ -394,6 +421,7 @@ void world_tick(World *w)
         } else {
             /* A gate does not close on anyone. */
             if (k <= 3 && ((w->row == g->row && w->col == g->col) || world_blocked(w, g->row, g->col) || monsters_on(w, g->row, g->col))) { g->state |= 8; continue; }
+            if (k <= 2) rocks_crush(w, g->row, g->col);
             if (k == 0) g->state &= (uint8_t)~0x10; else k--;
             if (k < 3) *t = g->state & 0x40 ? 0x11 : 0x10;
         }
@@ -412,7 +440,7 @@ int world_push(World *w, int row, int col, int dr, int dc)
     int t = lv->tile[row][col];
     if (!(s->flags & SQ_LINK)) return 0;
     int axis = t < 0x11 ? arch_axis(t) : 0;
-    if ((axis == 1 && dr) || (axis == 2 && dc) || t == 0x25 || (s->flags & SQ_THING)) { follow_link(w, s); return 1; }
+    if ((axis == 1 && dr) || (axis == 2 && dc) || (t == 0x25 && !w->story.aloft) || (s->flags & SQ_THING)) { follow_link(w, s); return 1; }
     return 0;
 }
 
@@ -424,6 +452,7 @@ int world_use_kind(World *w, int row, int col)
     int t = lv->tile[row][col];
     const Thing *th = s->flags & SQ_THING ? level_thing(lv, row, col) : NULL;
     if (th) return th->kind == THING_SIGN ? USE_SIGN : USE_LADDER;
+    if (!w->small_pack && rocks_resting(w, row, col) >= 0) return abs(row - w->row) == 1 && abs(col - w->col) == 1 ? USE_NONE : USE_PUSH; /* Modern */
     if (s->items >= 0) return USE_TAKE;
     if (t == 0x19 || t == 0x1A) return USE_LEVER;
     if ((t == 0x17 || t == 0x18) && (s->flags & SQ_PLATE)) return USE_SLOT;
@@ -469,7 +498,10 @@ void world_use(World *w, int row, int col)
         lv->tile[row][col] = (uint8_t)(0x19 + !side);
         run_script(w, lv->plates[s->value].script[side]);
     } else if (kind == USE_SLOT) use_slot(w, s);
-    else world_take(w, row, col, -1);
+    else if (kind == USE_PUSH) {
+        int dr = row - w->row, dc = col - w->col;
+        if (abs(dr) + abs(dc) == 1) rock_roll(w, rocks_resting(w, row, col), dr ? (dr > 0 ? 4 : 0) : dc > 0 ? 2 : 6, 0);
+    } else world_take(w, row, col, -1);
 }
 
 int rules_free_slot(const World *w)
@@ -516,6 +548,7 @@ int world_place(World *w, int from, int to)
     }
     w->pack[to] = (int16_t)item;
     w->pack[from] = (int16_t)other;
+    gear_changed(w);
     return 1;
 }
 
@@ -562,6 +595,7 @@ int world_drop(World *w, int slot, int row, int col)
     int item = w->pack[slot];
     w->pack[slot] = -1;
     rules_put_item(w, w->no, row, col, item);
+    gear_changed(w);
     return 1;
 }
 
@@ -629,6 +663,8 @@ int world_save(const World *w, const char *path)
     uint32_t played = (uint32_t)w->played; /* last, so that builds without it still read the rest */
     uint32_t size = sizeof w->story;
     ok = ok && fwrite(&played, sizeof played, 1, f) == 1 && fwrite(&size, sizeof size, 1, f) == 1 && fwrite(&w->story, size, 1, f) == 1;
+    size = (uint32_t)w->rock_count;
+    ok = ok && fwrite(&size, sizeof size, 1, f) == 1 && (!size || fwrite(w->rock, sizeof w->rock[0] * size, 1, f) == 1);
     ok = ok && fseek(f, 0, SEEK_SET) == 0 && fwrite(&h, sizeof h, 1, f) == 1;
     ok = fclose(f) == 0 && ok;
     free(l);
@@ -663,12 +699,28 @@ int world_load(World *w, const char *path)
         ok = l && fread(l, sizeof *l, 1, f) == 1;
         if (ok) sum = mix(sum, l, sizeof *l);
     }
-    uint32_t played, size;
+    uint32_t played, size, rocks = 0;
+    int kept = 0; /* saves from before there were boulders get them where they started */
     if (ok) story_start(n);
     if (ok && fread(&played, sizeof played, 1, f) == 1) { /* older saves end before it, or before the conversations */
         n->played = played;
         if (fread(&size, sizeof size, 1, f) == 1) ok = fread(&n->story, size < sizeof n->story ? size : sizeof n->story, 1, f) == 1;
         n->story.name[HERO_NAME - 1] = 0;
+        const uint8_t *gate = n->story.gate;
+        if (gate[0] != h.no || !inside(n->levels[h.no], gate[1], gate[2])) n->story.gate[1] = 0;
+        if (ok && fread(&rocks, sizeof rocks, 1, f) == 1) {
+            kept = 1;
+            ok = rocks <= ROCKS_MAX && (!rocks || fread(n->rock, sizeof n->rock[0] * rocks, 1, f) == 1);
+            for (uint32_t i = 0; ok && i < rocks; i++) {
+                Rock *r = &n->rock[i];
+                int row, col;
+                if (!r->live) continue;
+                rock_square(r, &row, &col);
+                ok = r->level < w->count && r->kind <= PILLAR && r->state <= ROLL_ON && r->dir < 4 && inside(n->levels[r->level], row, col) &&
+                     (r->on_row == 0xFF || inside(n->levels[r->level], r->on_row, r->on_col));
+            }
+            n->rock_count = (int)rocks;
+        }
     }
     fclose(f);
     ok = ok && sum == h.sum && h.row < (uint32_t)n->levels[h.no]->h && h.col < (uint32_t)n->levels[h.no]->w;
@@ -692,6 +744,7 @@ int world_load(World *w, const char *path)
         if (room >= 0) n->pack[room] = (int16_t)item;
         else append(n, &n->levels[n->no]->sq[n->row][n->col].items, item);
     }
+    if (!kept) rocks_start(n);
     if (version < 3) magic_start(n);
     if (version < 4) { /* their belongings are on the floor already, or taken */
         monsters_start(n, 0);

@@ -56,6 +56,8 @@ int item_usable(const struct World *w, int item); /* a rune, potion, food or the
 /* 1 if something happened, 2 if it is the map. */
 int magic_use(struct World *w, int slot);
 int magic_power(struct World *w, int slot);      /* what the item does, without using it up. As above. */
+/* A trap in a level: a spell from a square, in the direction of a facing. */
+void magic_trap(struct World *w, int spell, int row, int col, int dir);
 /* A creature's spell, from map pixel (x, y). */
 void magic_shoot(struct World *w, int spell, int x, int y, int dir, int power);
 #endif

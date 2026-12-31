@@ -47,7 +47,7 @@ void draw_image(Screen *s, Game *g, int id, int frame, int x, int y);
 
 /* facing: 0 is one row up (up-right on screen), then clockwise. step: 0-5 walk. */
 /* step 6-8: attacking. The pictures are numbers from OBJECTS: body and helm as worn, then right and left hand, 0 empty. */
-typedef struct { int row, col; int dx, dy; int facing, step; int body, helm, held[2]; const uint8_t *hair; } Hero; /* hair: the four colours it has, or NULL */
+typedef struct { int row, col; int dx, dy; int facing, step; int body, helm, held[2]; const uint8_t *hair; int lift, unseen; } Hero; /* hair: the four colours it has, or NULL */
 enum { BARE_MAN = 0x25, BARE_BODY = 0x26, BARE_HEAD = 2 };
 
 /* A creature: its picture, where that goes in world pixels, and the square it stands on. */

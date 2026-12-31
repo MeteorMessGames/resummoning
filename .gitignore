@@ -10,3 +10,7 @@
 /work/
 /build*/
 /dist/
+# Working notes - this computer only
+/resume.md
+/CLAUDE.md
+/docs/plan.md

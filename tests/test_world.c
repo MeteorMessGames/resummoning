@@ -1,4 +1,5 @@
-/* Usage: test_world <game folder>. Plays the rules without a window. */
+/* Usage: test_world <game folder> [save file] [part]. Plays the rules without a window.
+ * Parts 1 to 3 can run at the same time, each with its own save file; without one it does everything. */
 #include "../src/create.h"
 #include "../src/ogsave.h"
 #include "../src/rules.h"
@@ -68,7 +69,7 @@ static int old_save(const char *path, int levels, const char *version)
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     fseek(f, 0, SEEK_END);
-    size_t n = (size_t)ftell(f) - 8 - sizeof(Story), tail = levels * sizeof(Level), keep = sizeof((World *)0)->item + sizeof((World *)0)->pack;
+    size_t n = (size_t)ftell(f) - 12 - sizeof(Story) - sizeof(Rock) * (size_t)w.rock_count, tail = levels * sizeof(Level), keep = sizeof((World *)0)->item + sizeof((World *)0)->pack;
     size_t magic = version[6] == '4' ? sizeof(Magic) + sizeof(Fight) : version[6] == '3' ? sizeof(Magic) : 0, head = n - tail - keep - sizeof(Magic) - sizeof(Fight);
     uint8_t *b = malloc(n);
     rewind(f);
@@ -361,6 +362,241 @@ static void test_fight(Game *g)
 }
 
 /* The original's own saves, if this copy of the game has any. */
+static int rock_from(int level, int row, int col, int kind)
+{
+    for (int i = 0; i < w.rock_count; i++) if (w.rock[i].level == level && w.rock[i].row == row && w.rock[i].col == col && w.rock[i].kind == kind) return i;
+    return -1;
+}
+
+static void test_rocks(Game *g, const char *path)
+{
+    CHECK(world_open(&w, g) == 0);
+    int kinds[2] = { 0, 0 };
+    for (int i = 0; i < w.rock_count; i++) kinds[w.rock[i].kind]++;
+    CHECK(kinds[BOULDER] == 132 && kinds[PILLAR] == 62);
+    for (int i = 0; i < w.fight.count; i++) w.fight.c[i].live = 0;
+
+    /* A push: it rolls away, 8 for every 4 clock ticks, until it meets a wall. */
+    int moved = 0, gone = 0, stopped = 0;
+    for (int i = 0; i < w.rock_count; i++) {
+        Rock *r = &w.rock[i];
+        if (r->kind != BOULDER || r->state != REST) continue;
+        for (int d = 0; d < 4 && r->live; d++) {
+            static const int8_t way[4][2] = { { -1, 0 }, { 0, 1 }, { 1, 0 }, { 0, -1 } };
+            int row, col;
+            rock_square(r, &row, &col);
+            const Level *lv = w.levels[r->level];
+            if (!level_walkable(lv, row - way[d][0], col - way[d][1]) || !level_walkable(lv, row + way[d][0], col + way[d][1])) continue;
+            world_go(&w, r->level, row - way[d][0], col - way[d][1]);
+            for (int k = 0; k < w.rock_count; k++) if (k != i && w.rock[k].level == r->level) w.rock[k].state = REST;
+            int x = r->x, y = r->y, health = w.magic.health;
+            if (x == r->row * 32 + 8 && y == r->col * 32 - 16) CHECK(rocks_at(&w, w.hx + way[d][0] * 16, w.hy + way[d][1] * 16) == i); /* it can come to rest off the middle */
+            w.bumped = 0;
+            CHECK(!rocks_push(&w, i, w.hx + way[d][0] * 16, w.hy + way[d][1] * 16, d * 2) && w.magic.health == health);
+            CHECK(r->state == ROLL_ONCE && r->dir == d);
+            world_tick(&w);
+            if (r->live && w.no == r->level && r->state && (r->x != x || r->y != y)) { CHECK(r->x == x + way[d][0] * 8 && r->y == y + way[d][1] * 8); moved++; }
+            for (int t = 0; t < 900 && r->live && r->state && w.no == r->level; t++) world_tick(&w);
+            if (!r->live) gone++; else if (!r->state) stopped++;
+            w.magic.health = w.magic.health_max;
+            w.fight.dead = 0;
+        }
+    }
+    printf("boulders: %d pushes, %d stopped, %d fell or were lost\n", moved, stopped, gone);
+    CHECK(moved > 50 && stopped > 50);
+    world_close(&w);
+
+    /* Level 5: one that never stops turns round, and hurts whoever is in its way. */
+    CHECK(world_open(&w, g) == 0);
+    for (int i = 0; i < w.fight.count; i++) w.fight.c[i].live = 0;
+    int i = rock_from(5, 47, 20, BOULDER), turns = 0, dir;
+    CHECK(i >= 0);
+    Rock *r = &w.rock[i];
+    world_go(&w, 5, 4, 4);
+    dir = r->dir;
+    for (int t = 0; t < 800 && r->live && w.no == 5; t++) { world_tick(&w); if (r->dir != dir) { turns++; dir = r->dir; } }
+    CHECK(r->live && r->state == ROLL_ON && turns > 1);
+    int row, col, health = w.magic.health;
+    rock_square(r, &row, &col);
+    world_go(&w, 5, row + (dir == 2) - (dir == 0), col + (dir == 1) - (dir == 3));
+    for (int t = 0; t < 12; t++) world_tick(&w);
+    CHECK(w.magic.health < health || w.fight.dead);
+
+    /* Scripts find a boulder by where it started. */
+    i = rock_from(2, 14, 9, BOULDER);
+    world_go(&w, 2, 9, 9);
+    rules_script(&w, 24);
+    CHECK(w.rock[i].state == ROLL_ONCE && w.rock[i].dir == 3);
+    int bolts = 0;
+    for (int k = 0; k < BOLTS_MAX; k++) bolts += w.magic.bolt[k].live;
+    CHECK(bolts == 3); /* the same script fires three traps */
+    rules_script(&w, 25);
+    CHECK(w.rock[i].state == REST);
+
+    /* A pillar moves with the hero and holds down a plate from the start. */
+    int slid = 0, held = 0;
+    for (i = 0; i < w.rock_count; i++) {
+        r = &w.rock[i];
+        if (r->kind != PILLAR) continue;
+        world_go(&w, r->level, r->row, r->col > 2 ? r->col - 1 : r->col + 1);
+        if (w.levels[r->level]->tile[r->row][r->col] == 0x1F) { rocks_tick(&w); held += r->on_row == r->row && w.levels[r->level]->plates[w.levels[r->level]->sq[r->row][r->col].value].load >= 100; }
+        if (!r->live || w.no != r->level || !level_walkable(world_level(&w), r->row, r->col - 1) || !level_walkable(world_level(&w), r->row, r->col + 1)) continue;
+        world_go(&w, r->level, r->row, r->col - 1);
+        int y = r->y, at = -1;
+        for (int k = 0; k < 6 && at < 0; k++) if ((at = rocks_at(&w, w.hx, w.hy + 8)) < 0) w.hy += 8;
+        if (at == i && rocks_push(&w, i, w.hx, w.hy + 8, 2) && r->y == y + 8) slid++;
+    }
+    printf("pillars: %d pushed, %d on plates\n", slid, held);
+    CHECK(slid > 10 && held > 0);
+
+    /* They are saved; a file from before there were any has them where they started. */
+    r = &w.rock[rock_from(3, 54, 55, BOULDER)];
+    r->x += 8;
+    int x = r->x, count = w.rock_count;
+    CHECK(world_save(&w, path) == 0);
+    r->x = 0;
+    CHECK(world_load(&w, path) == 0 && w.rock_count == count && w.rock[rock_from(3, 54, 55, BOULDER)].x == x);
+    CHECK(old_save(path, w.count, "RESUM04") == 0 && world_load(&w, path) == 0 && w.rock_count == 194 && w.rock[rock_from(3, 54, 55, BOULDER)].x == x - 8);
+    remove(path);
+    world_close(&w);
+}
+
+/* Puts a new thing in a slot of the figure, or -1 to empty it. */
+static void put_on(int slot, int type) { w.pack[slot] = (int16_t)(type < 0 ? -1 : rules_new_item(&w, type)); gear_changed(&w); }
+
+/* The Gateway spell, gazes, and what worn gear does. */
+static void test_gear(Game *g, const char *path)
+{
+    CHECK(world_open(&w, g) == 0);
+    for (int i = 0; i < PACK_MAX; i++) w.pack[i] = -1;
+    Magic *m = &w.magic;
+    Fight *f = &w.fight;
+    m->attribute[STRENGTH] = m->attribute[AGILITY] = m->attribute[ENDURANCE] = 15;
+
+    /* Amulets: on, saved, loaded, off. */
+    put_on(SLOT_NECK, 77);
+    CHECK(m->attribute[STRENGTH] == 18 && hero_normal(&w, STRENGTH) == 15);
+    gear_changed(&w);
+    CHECK(m->attribute[STRENGTH] == 18 && world_save(&w, path) == 0 && world_load(&w, path) == 0);
+    gear_changed(&w);
+    CHECK(m->attribute[STRENGTH] == 18);
+    put_on(SLOT_NECK, 82);
+    CHECK(m->attribute[STRENGTH] == 15 && m->attribute[ENDURANCE] == 17);
+    put_on(SLOT_NECK, 87);
+    CHECK(m->attribute[ENDURANCE] == 15 && hero_now(&w, POWER) == hero_normal(&w, POWER) + 1);
+    w.say[0] = 0;
+    for (int i = 0; i < 99; i++) gear_beat(&w);
+    CHECK(w.pack[SLOT_NECK] >= 0);
+    gear_beat(&w);
+    CHECK(w.pack[SLOT_NECK] < 0 && strstr(w.say, "vanishes") && !w.story.gear[POWER]);
+    put_on(SLOT_FEET, 42);
+    for (int i = 0; i < 300; i++) gear_beat(&w);
+    CHECK(w.pack[SLOT_FEET] >= 0); /* no uses to lose */
+    put_on(SLOT_FEET, -1);
+
+    /* Skills, armour, invisibility, regeneration. */
+    int skill = hero_skill(&w, MISSILES);
+    put_on(SLOT_GLOVES, 47);
+    CHECK(hero_skill(&w, MISSILES) == skill + 3 && f->skill[MISSILES] == skill);
+    m->health = m->health_max = 1000;
+    hero_hurt(&w, 100, 0, HIT_OTHER);
+    int bare = 1000 - m->health, thin = hero_armour(&w);
+    put_on(SLOT_BODY, 26);
+    m->health = 1000;
+    hero_hurt(&w, 100, 0, HIT_OTHER);
+    CHECK(bare == 100 - thin && m->health == 1000 - (60 - hero_armour(&w)));
+    CHECK(!hero_unseen(&w));
+    put_on(SLOT_BODY, 133);
+    CHECK(hero_unseen(&w));
+    put_on(SLOT_BODY, -1);
+    put_on(SLOT_GLOVES, 8);
+    m->health = 500;
+    for (int i = 0; i < 3000; i++) gear_turn(&w);
+    CHECK(m->health > 700 && m->health <= 1000);
+    put_on(SLOT_GLOVES, -1);
+
+    /* Levitation: over plates and pits, until it ends. */
+    int plates = 0, pits = 0;
+    for (int l = 0; l < w.count; l++)
+        for (int r = 0; r < w.levels[l]->h; r++)
+            for (int c = 0; c < w.levels[l]->w; c++) {
+                Level *lv = w.levels[l];
+                Square *s = &lv->sq[r][c];
+                int t = lv->tile[r][c];
+                if (t == 0x1F && (s->flags & SQ_PLATE) && !plates) {
+                    int load = lv->plates[s->value].load;
+                    world_go(&w, l, r, c);
+                    put_on(SLOT_FEET, 34);
+                    lv->plates[s->value].load = load; /* world_go adds no weight */
+                    put_on(SLOT_FEET, -1);
+                    CHECK(lv->plates[s->value].load == load + HERO_WEIGHT || w.no != l || w.row != r || w.col != c);
+                    if (w.no == l && w.row == r && w.col == c) { put_on(SLOT_FEET, 34); CHECK(lv->plates[s->value].load == load); put_on(SLOT_FEET, -1); }
+                    plates++;
+                }
+                if (t == 0x25 && (s->flags & SQ_LINK)) {
+                    world_go(&w, l, r, c);
+                    CHECK(!world_walkable(&w, r, c));
+                    put_on(SLOT_FEET, 34);
+                    CHECK(world_walkable(&w, r, c) && w.no == l && !world_push(&w, r, c, 1, 0));
+                    put_on(SLOT_FEET, -1);
+                    CHECK(w.no != l || w.row != r || w.col != c);
+                    pits++;
+                }
+            }
+    CHECK(plates && pits);
+
+    /* A gateway leads to level 30 and is gone when the hero leaves. */
+    int row = -1, col = -1;
+    for (int r = 2; r < w.levels[1]->h - 2 && row < 0; r++) /* open floor with nothing near it */
+        for (int c = 2; c < w.levels[1]->w - 2 && row < 0; c++) {
+            int plain = 1;
+            for (int k = 0; k < 9; k++) {
+                int y = r - 1 + k / 3, x = c - 1 + k % 3, t = w.levels[1]->tile[y][x];
+                plain &= t >= 0x1B && t <= 0x1E && !w.levels[1]->sq[y][x].flags && rocks_resting(&w, y, x) < 0;
+            }
+            if (plain) { row = r; col = c; }
+        }
+    CHECK(row > 0);
+    if (row < 0) { world_close(&w); return; }
+    w.facing = 2;
+    world_go(&w, 1, row - g->walls.dir[2][0], col - g->walls.dir[2][1]);
+    memset(m->ready, 0, sizeof m->ready);
+    m->ready[18] = 2;
+    m->chosen[SORCERY] = 8;
+    m->points = m->points_max = 200;
+    for (int i = 0; i < f->count; i++) if (f->c[i].level == 1) f->c[i].live = 0;
+    magic_cast(&w, SORCERY);
+    ticks(&w, 60);
+    CHECK(w.story.gate[0] == 1 && w.story.gate[1] == row && w.story.gate[2] == col && w.no == 1);
+    CHECK(gateway_hit_by(&w, row * 32 + 16, col * 32 + 16));
+    CHECK(world_save(&w, path) == 0 && world_load(&w, path) == 0 && w.story.gate[1] == row);
+    world_enter(&w, row, col);
+    world_tick(&w);
+    CHECK(w.no == 30 && w.row == 60 && w.col == 26 && !w.story.gate[1]);
+    CHECK(w.story.home[0] == 1 && w.story.home[1] == row && w.story.home[2] == col);
+    CHECK(level_walkable(w.levels[30], 60, 26));
+    /* Not into a wall, and not onto somebody. */
+    world_go(&w, 1, row - g->walls.dir[2][0], col - g->walls.dir[2][1]);
+    Creature *c = &f->c[0];
+    *c = (Creature){ .x = (int16_t)(row * 32 + 8), .y = (int16_t)(col * 32 - 8), .items = -1, .live = 1, .level = 1, .id = 84, .hp = 50, .hp_max = 50, .wait = 20000 };
+    CHECK(gateway_blocked(&w, row, col));
+
+    /* A gaze kills, whatever was to bring the hero back; the mirror stops it. */
+    for (int mirror = 1; mirror >= 0; mirror--) {
+        put_on(SLOT_LEFT, mirror ? 207 : -1);
+        m->health = m->health_max = 9000;
+        f->dead = 0;
+        f->saved = 1;
+        c->flags = C_HOSTILE;
+        c->wait = 1;
+        level_light(w.levels[1], w.row, w.col);
+        for (int i = 0; i < 400 && !f->dead; i++) world_tick(&w);
+        CHECK(f->dead == (mirror ? 0 : DEAD_GAZE) && (m->health > 0) == mirror && (mirror ? m->health < 9000 : 1));
+    }
+    remove(path);
+    world_close(&w);
+}
+
 static void original_saves(const char *folder)
 {
     static OgSave s[OG_SLOTS];
@@ -508,8 +744,13 @@ int main(int argc, char **argv)
 {
     static Game g;
     if (argc < 2) return 2;
+    int part = argc > 3 ? atoi(argv[3]) : 0;
+    char path[1200];
+    snprintf(path, sizeof path, "%s", argc > 2 ? argv[2] : "test.save");
     const char *e = game_open(&g, argv[1]);
     if (e) { puts(e); return 1; }
+    if (part > 1) game_close(&g);
+    else {
     CHECK(world_open(&w, &g) == 0);
     int n = 0, bad_link = 0;
     for (int i = 0; i < ITEMS_MAX; i++) n += w.item[i].used;
@@ -619,8 +860,6 @@ int main(int argc, char **argv)
     w.no = no0; w.row = r0; w.col = c0; w.say[0] = 0;
 
     /* Saving brings back exactly the same world; a damaged save is refused. */
-    char path[1200];
-    snprintf(path, sizeof path, "%s", argc > 2 ? argv[2] : "test.save");
     CHECK(world_save(&w, path) == 0);
     int row = w.row, col = w.col, load = pack_weight(&w);
     w.played = 4000;
@@ -657,8 +896,13 @@ int main(int argc, char **argv)
     remove(path);
     world_close(&w);
     game_close(&g);
-    if (!game_open(&g, argv[1])) { test_talk(&g); test_magic(&g); test_speed(&g); test_fight(&g); test_create(&g, path); game_close(&g); }
-    if (!game_open(&g, argv[1])) { if (world_open(&w, &g) == 0) original_saves(argv[1]); world_close(&w); game_close(&g); }
+    }
+    if (part != 1 && !game_open(&g, argv[1])) {
+        if (part != 3) { test_talk(&g); test_magic(&g); test_speed(&g); test_rocks(&g, path); test_gear(&g, path); test_create(&g, path); }
+        if (part != 2) test_fight(&g);
+        game_close(&g);
+    }
+    if (part < 2 && !game_open(&g, argv[1])) { if (world_open(&w, &g) == 0) original_saves(argv[1]); world_close(&w); game_close(&g); }
     printf("%s\n", bad ? "FAILED" : "all rules ok");
     return bad != 0;
 }

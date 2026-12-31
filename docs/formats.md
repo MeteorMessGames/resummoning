@@ -40,7 +40,7 @@ Same archive layout; 41 levels. Each level:
   floor, stairs/pits, gates, plates and doorways, relative to the tile art base
   from INIT. Words 6-9 are the wall decoration sets.
 - `height * width` tile bytes. 0x00-0x0E walls, 0x17-0x28 floor kinds, 0xFF rock.
-- Square records until row or column is 0xFF: `row, col, n, n item bytes, flag,
+- Square records until row or column is 0xFF: `row, col, n, n item bytes, flag (1: a pillar stands here),
   type`, then 0-5 bytes by type (table in `src/level.c`).
 - Two blocks, each `u16 length` + data: sign texts (NUL-separated), then scripts
   (each a count, then that many 5-byte commands).
@@ -56,7 +56,7 @@ An item that follows a container goes inside it if it fits, else it is lost.
 | 2 | rune | not used |
 | 3 | portal (tile 0x24) | flags (0x80 active, 4 second target), row step x2, column step x2 |
 | 4 | gate | state: bits 0-2 position (4 open), 8 opening, 0x10 moving, 0x20 Kano opens it, 0x40 along columns |
-| 6 | boulder | picture, state |
+| 6 | boulder | state (0 at rest, 1 rolls until it hits something, 2 rolls to and fro), direction 0-3 |
 | 7 | mechanism | kind, inactive, wanted item or weight, script on, script off |
 | 8 | way to another level | look (0 ladder up, 1 ladder down, 2 closed pit, 3 pit, 4 archway), level, row, column |
 | 9 | character or monster | id |
@@ -68,8 +68,8 @@ plate up/down. The hero, monsters and boulders weigh 100 on a plate.
 
 ### Script commands
 `op, row, col, a, b`. 0 on, 1 off, 2 toggle (gates, portals, pits, mechanisms);
-3 set script a of a mechanism to b; 4 change sign text; 5-7 boulders; 8 shoot an
-item; 9 cast; 10 set a mechanism's wanted value; 11 create item a. Script 255 is none.
+3 set script a of a mechanism to b; 4 change sign text; 5-7 boulders, named by the square they started on (5 roll to and fro, 6 roll once, 7 stop; a is a facing); 8 shoot an
+item (no level uses it); 9 cast spell a in direction b; 10 set a mechanism's wanted value; 11 create item a. Script 255 is none.
 
 ## OBJECTS
 `u16 count`, `u16 first name in TEXT`, then 15 bytes each: 0 size (low 4 bits),
@@ -140,7 +140,7 @@ The original's saves; read by `src/ogsave.c`, never written. Pieces of the game'
 
 Main addresses: 0x183E `u32` time played (109 clock ticks each), 0x1842 timers of spells and runes, 0x1863 conversation variables (98 bytes), 0x18C9 NPC records, 0x20F1 where to travel back to, 0x6D29 the hero's name, 0x2131 things falling to
 other levels (5 bytes: item, level, row, column), 0x2325 the hero and 0x2347 up to 99 creatures (0x22 bytes: x, y, +8 items, +10 what it is:
-2 creature, 3 flying, 4 boulder, 6 ladder, 7 sign, 8 magic wall, 9 gateway; +0x12 flags, +0x16 frame, +0x17 direction, +0x18 kind,
+2 creature, 3 flying, 4 boulder, 5 pillar, 6 ladder, 7 sign, 8 magic wall, 9 gateway; +0x12 flags, +0x16 frame, +0x17 direction, +0x18 kind,
 +0x1E health), 0x306D their number, 0x306E squares (hash table, 647 x row, column, flags, first item, value), 0x3F98 level,
 0x3F99 tiles, 0x4F99 light (0x80 seen before), 0x5FDC mechanisms, 0x6154 gates, 0x6362 links, 0x6D47 magic skills,
 0x6D4B weapon skills, 0x6D4F experience level from 0, 0x6D70 experience, 0x6D78 health and points, 0x6D82 attributes,

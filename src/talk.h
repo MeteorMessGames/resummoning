@@ -17,6 +17,9 @@ typedef struct {
     uint8_t twin;                        /* what somebody else with the hero's portrait wears instead */
     uint8_t woman, turned;               /* turned: the portrait looks the other way */
     uint8_t hair[8];                     /* four colours, then those of the second */
+    uint8_t gate[3];                     /* the open gateway: level, row, column; row 0 for none */
+    int8_t gear[6];                      /* what worn gear has added to each attribute */
+    uint8_t aloft;                       /* levitating: the hero weighs nothing and falls down nothing */
 } Story;
 
 enum { TALK_NONE, TALK_SAY, TALK_HERO, TALK_AS, TALK_SIGNS, TALK_ASK }; /* AS: somebody else's portrait, in the hero's window */

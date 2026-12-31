@@ -184,14 +184,15 @@ int hud_why(const World *w, int a, char line[WHY_MAX][WHY_LEN])
     const Magic *m = &w->magic;
     int n = 0, load = a == AGILITY ? hero_agility(w) - m->attribute[AGILITY] : 0, rage = 0;
     if (m->timer[T_RAGE]) rage = a == STRENGTH || a == ENDURANCE ? 2 : a == AGILITY ? -2 : 0;
-    int tired = a == ENDURANCE ? w->fight.tired : 0;
-    if (!load && !rage && !tired && !m->timer[a]) return 0;
+    int tired = a == ENDURANCE ? w->fight.tired : 0, gear = w->story.gear[a];
+    if (!load && !rage && !tired && !gear && !m->timer[a]) return 0;
     snprintf(line[n++], WHY_LEN, "%s %d, normally %d", name[a], hero_now(w, a), hero_normal(w, a));
     if (load > 0) snprintf(line[n++], WHY_LEN, "+%d light load", load);
     int carried = pack_weight(w);
     if (load < 0) snprintf(line[n++], WHY_LEN, "%d too heavy: %d.%d of %d kg", load, carried / 2, carried % 2 * 5, m->attribute[STRENGTH] * 5);
     if (tired) snprintf(line[n++], WHY_LEN, "-%d tired, passes with time", tired);
     if (rage) snprintf(line[n++], WHY_LEN, "%+d battle rage", rage);
+    if (gear) snprintf(line[n++], WHY_LEN, "+%d worn gear", gear);
     if (m->timer[a]) snprintf(line[n++], WHY_LEN, "+2 magic, wears off");
     return n;
 }
@@ -276,7 +277,7 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
     static const char *const arms[WEAPONS] = { "Blades", "Axes", "Spears", "Bows" };
     for (int i = 0; i < 4 && h->page > 0; i++) {
         text(h, 198, 82 + 9 * i, h->page == 1 ? message(w, 0x2A + i, s, sizeof s) : arms[i]);
-        snprintf(s, sizeof s, "%d", h->page == 1 ? m->skill[i] : w->fight.skill[i]);
+        snprintf(s, sizeof s, "%d", h->page == 1 ? m->skill[i] : hero_skill(w, i));
         text(h, 284, 82 + 9 * i, s);
     }
     put(h, game_image(gm, ART_BLUE_GEM), 0, 102, 128);

@@ -89,6 +89,25 @@ int level_load(const Archive *a, uint32_t index, Level *lv)
     return 0;
 }
 
+/* A square's flag byte is a pillar on it; type 6 is a boulder. CODE.2 0048:1782, 0048:198b */
+int level_rocks(const Archive *a, uint32_t index, RockStart *out, int max)
+{
+    size_t n;
+    const uint8_t *p = archive_entry(a, index, &n);
+    int k = 0;
+    if (!p || n < HEADER) return 0;
+    for (size_t at = HEADER + (size_t)p[0] * p[1]; at + 5 <= n && p[at] != 0xFF && p[at + 1] != 0xFF;) {
+        const uint8_t *q = p + at;
+        at += 5 + (size_t)q[2];
+        if (at + 2 > n) break;
+        int type = p[at - 1];
+        if (p[at - 2] && k < max) out[k++] = (RockStart){ q[0], q[1], 1, 0, 0 };
+        if (type == 6 && k < max) out[k++] = (RockStart){ q[0], q[1], 0, p[at], p[at + 1] };
+        if (type <= 11) at += (size_t)extra[type];
+    }
+    return k;
+}
+
 const Thing *level_thing(const Level *lv, int row, int col)
 {
     for (int i = 0; i < lv->thing_count; i++)

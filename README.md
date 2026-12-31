@@ -7,14 +7,16 @@ This repository contains no game data. You need your own copy of the original
 game (v1.2); the port reads its files directly.
 
 Status: early. You can explore the dungeon: archways, ladders, pits, gates, levers, pressure
-plates, key slots, signs, items, containers and worn gear work. Magic works, monsters fight and
+plates, key slots, signs, items, containers, boulders and worn gear work. Magic works, monsters fight and
 can be fought, people talk, and the game saves. A new game starts by making a hero. There is no sound,
-intro or ending yet. Enchanted worn gear only counts as armour.
+intro or ending yet, and lava and other harmful floors do nothing.
 
 ## Controls
 - Move: WASD (Modern), arrow keys or numpad, or click (or hold) on the floor. How fast you go depends on your
   agility, load, tiredness and footwear, as in the original.
 - Use or pick up: click it, or E for the nearest thing. Hold Alt to label everything in view.
+- Boulders: walk into one along the passage to send it rolling; in Modern also a click, or E beside it. Pillars slide when you
+  walk against them with the keys.
 - Talk: click somebody, or C for the nearest person or sign in view (in Modern also E beside them). Any key or a click
   goes on; click a red word to ask about it, or press its first letter (Shift in Classic). Pick a topic with the arrows and
   Enter or the mouse, or type any word. Esc or the right button ends it; in Modern you still get what was being given.
@@ -68,4 +70,4 @@ beside it if there is one, and otherwise asks for your game folder once.
 Tests: `test_world <game folder>` plays the rules without a window, and
 `test_archive <game folder>` reads every picture and text.
 
-Working on it: start with `resume.md`, then `docs/`.
+Working on it: start with `docs/architecture.md`.

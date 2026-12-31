@@ -11,7 +11,7 @@ enum { NAME_AT = 0x100, COUNT_AT = 0x132, LEVELS_AT = 0x134,
        NOW_SIZE = HERO - NOW, LEVEL_SIZE = HERO - LEVEL, HERO_SIZE = HERO_END - HERO, FILE_MAX = 1 << 20 };
 enum { SELF = 0x2325, CREATURE = 0x22, SQUARES = 0x306E, SQUARE_COUNT = 647, FALLING = 0x2131, VARS = 0x1863, KINDS = 0x18C9, HOME = 0x20F1 };
 /* What an entry in the creature list is. */
-enum { IS_CREATURE = 2, IS_FLYING, IS_LADDER = 6, IS_SIGN, IS_WALL };
+enum { IS_CREATURE = 2, IS_FLYING, IS_BOULDER, IS_PILLAR, IS_LADDER, IS_SIGN, IS_WALL };
 
 typedef struct {
     uint8_t *data;
@@ -147,6 +147,9 @@ static void clear_level(World *w, int no)
     memset(&f->c[kept], 0, sizeof f->c[0] * (size_t)(f->count - kept));
     f->count = kept;
     lv->thing_count = 0;
+    kept = 0;
+    for (int i = 0; i < w->rock_count; i++) if (w->rock[i].level != no) w->rock[kept++] = w->rock[i];
+    w->rock_count = kept;
 }
 
 static int inside(const Level *lv, int r, int c) { return r >= 0 && c >= 0 && r < lv->h && c < lv->w; }
@@ -169,6 +172,19 @@ static void take_creature(Import *m, int no, const uint8_t *p)
     c->wait = (int16_t)(1 + rules_roll(w) % (r[11] + 1u));
     c->flags = (uint8_t)((p[0x12] & 0x20 ? C_HOSTILE : 0) | (p[0x12] & 0x40 ? C_POISONED : 0));
     c->items = take_list(m, s16(p + 8), 0);
+}
+
+static void take_rock(World *w, int no, const uint8_t *p)
+{
+    int row, col;
+    if (w->rock_count >= ROCKS_MAX) return;
+    Rock r = { .x = (int16_t)s16(p), .y = (int16_t)s16(p + 2), .live = 1, .level = (uint8_t)no, .kind = p[10] == IS_PILLAR ? PILLAR : BOULDER,
+               .dir = p[0x17] & 3, .row = p[0x1D], .col = p[0x1C], .on_row = p[0x20], .on_col = p[0x21], .beam = p[0xB] != 0 };
+    rock_square(&r, &row, &col);
+    if (!inside(w->levels[no], row, col)) return;
+    if (r.kind == BOULDER) { r.state = p[0x18] > ROLL_ON ? REST : p[0x18]; r.frame = p[0x16] % 10; }
+    if (r.on_row != 0xFF && !inside(w->levels[no], r.on_row, r.on_col)) r.on_row = r.on_col = 0xFF;
+    w->rock[w->rock_count++] = r;
 }
 
 static int take_level(Import *m, int no)
@@ -215,6 +231,7 @@ static int take_level(Import *m, int no)
         const uint8_t *p = AT(LEVEL + i * CREATURE);
         int row = (s16(p) + 16) >> 5, col = (s16(p + 2) + 24) >> 5;
         if (p[10] == IS_CREATURE) take_creature(m, no, p);
+        else if (p[10] == IS_BOULDER || p[10] == IS_PILLAR) take_rock(w, no, p);
         else if ((p[10] == IS_SIGN || p[10] == IS_LADDER) && inside(lv, row, col)) {
             lv->sq[row][col].flags |= SQ_THING;
             lv->things[lv->thing_count++] = (Thing){ (uint8_t)row, (uint8_t)col, p[10] == IS_SIGN ? THING_SIGN : THING_LADDER, p[10] == IS_SIGN ? p[0x18] : 0 };
@@ -394,6 +411,7 @@ int og_load(World *w, const char *folder, int slot)
     land(&m);
     for (int i = 0; i < PACK_MAX; i++) if (n->pack[i] >= 0) { magic_read(n, n->pack[i]); read_pages(n, n->item[n->pack[i]].inside); }
     take_story(&m);
+    gear_loaded(n);
     n->say[0] = 0;
     n->small_pack = w->small_pack;
     n->moved = 2;

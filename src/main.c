@@ -97,6 +97,7 @@ typedef struct {
     int packing, pack_at;                 /* Classic: the keys move the pointer over the pack, and the slot it is on */
     double since_save;
     Glide glide[CREATURES_MAX];
+    Glide rolling[ROCKS_MAX];
     int glide_level;                      /* the level they were last worked out for */
     int slant;                            /* last direction made with two keys, or -1 */
     Uint32 slant_at;
@@ -318,7 +319,7 @@ static int load_game(App *a, const char *name)
 }
 
 /* Can the hero stand here? */
-static int open_square(const Level *lv, int r, int c) { return level_walkable(lv, r, c) && !world_blocked(walls_of, r, c); }
+static int open_square(const Level *lv, int r, int c) { (void)lv; return world_walkable(walls_of, r, c); }
 
 /* Diagonal steps may not cut wall corners. */
 static int can_step(const Level *lv, int r, int c, int d)
@@ -338,10 +339,12 @@ static int fits(const Level *lv, double row, double col)
 }
 
 /* Would the hero run into somebody at this exact position? */
-static int crowded(App *a, double row, double col)
+static int crowded(App *a, double row, double col, int keys)
 {
     int x = (int)floor(row * 32 + 0.5) + 8, y = (int)floor(col * 32 + 0.5) - 8;
     World *w = &a->world;
+    int rock = rocks_at(w, x, y);
+    if (rock >= 0 && (!keys || !rocks_push(w, rock, x, y, a->hero.facing))) return 1;
     if (monsters_at(w, x, y) >= 0) return 1;
     if (!a->classic || monsters_body(w, x, y) < 0) return 0; /* Modern steps over bodies */
     monsters_push(w, x, y, x - w->hx, y - w->hy);
@@ -366,12 +369,26 @@ static void find_taken(App *a)
                     for (int t = 8; t <= 32; t += 8)
                         if (creature_touches(c, r * 32 + 8 + face_step[d][0] * t, k * 32 - 8 + face_step[d][1] * t)) taken[r][k] |= (uint8_t)(1 << d);
     }
+    for (int i = 0; i < w->rock_count; i++) {
+        const Rock *q = &w->rock[i];
+        int row, col;
+        if (!q->live || q->level != w->no) continue;
+        rock_square(q, &row, &col);
+        for (int r = row - 2; r <= row + 2; r++)
+            for (int k = col - 2; k <= col + 2; k++)
+                for (int d = 0; d < 8 && r >= 0 && k >= 0 && r < lv->h && k < lv->w; d++)
+                    for (int t = 8; t <= 32; t += 8)
+                        if (rock_touches(q, r * 32 + 8 + face_step[d][0] * t, k * 32 - 8 + face_step[d][1] * t)) taken[r][k] |= (uint8_t)(1 << d);
+    }
 }
 
 /* Places a route avoids unless the player points at them. */
 static int hazard(const Level *lv, int r, int c)
 {
     int t = lv->tile[r][c], f = lv->sq[r][c].flags;
+    const uint8_t *gate = walls_of->story.gate;
+    if (gate[1] == r && gate[2] == c && gate[1] && gate[0] == walls_of->no) return 1;
+    if (walls_of->story.aloft) return 0;
     return (f & SQ_LINK) && (t == 0x26 || (t == 0x24 && (f & SQ_ACTIVE)));
 }
 
@@ -510,11 +527,11 @@ static int walk(App *a, double dr, double dc, int keys)
         return 1;
     }
     if (dr != 0) {
-        if (fits(lv, a->row + dr, a->col) && !crowded(a, a->row + dr, a->col)) { a->row += dr; stand(a); moved = 1; }
+        if (fits(lv, a->row + dr, a->col) && !crowded(a, a->row + dr, a->col, keys)) { a->row += dr; stand(a); moved = 1; }
         else if (keys && lean(a, dr > 0 ? 1 : -1, 0)) return 1;
     }
     if (dc != 0) {
-        if (fits(lv, a->row, a->col + dc) && !crowded(a, a->row, a->col + dc)) { a->col += dc; stand(a); moved = 1; }
+        if (fits(lv, a->row, a->col + dc) && !crowded(a, a->row, a->col + dc, keys)) { a->col += dc; stand(a); moved = 1; }
         else if (keys && lean(a, 0, dc > 0 ? 1 : -1)) return 1;
     }
     /* The original climbs a ladder as soon as the hero touches it. */
@@ -612,7 +629,8 @@ static int clear_shot(App *a, const Creature *c)
     if (abs(ex) > 11 && abs(ey) > 11 && abs(abs(ex) - abs(ey)) > 13) return -1;
     if (n > 40 || !monsters_seen(&a->world, c)) return -1;
     for (int i = 1; i < n; i++)
-        if (!open_square(lv_of(a), (a->world.hx + 8 + ex * i / n) >> 5, (a->world.hy + 24 + ey * i / n) >> 5)) return -1;
+        if (!open_square(lv_of(a), (a->world.hx + 8 + ex * i / n) >> 5, (a->world.hy + 24 + ey * i / n) >> 5) ||
+            rocks_hit_by(&a->world, a->world.hx + 8 + ex * i / n, a->world.hy + 24 + ey * i / n) >= 0) return -1;
     return f;
 }
 
@@ -764,7 +782,7 @@ static void step_hero(App *a, double pixels)
 /* The hero's turns in a second: agility, load, tiredness, boots and spells decide. */
 static double turn_rate(const App *a)
 {
-    double n = CLOCK_RATE / 10.0 / hero_delay(&a->world);
+    double n = CLOCK_RATE / 10.0 / (hero_delay(&a->world) + (a->world.heavy ? 3 : 0)); /* a pillar is slow going */
 #ifdef TEST_BUILD
     if (!a->classic && (SDL_GetModState() & KMOD_SHIFT)) n *= RUN_FACTOR;
 #endif
@@ -837,6 +855,17 @@ static int pose(App *a, int i, int *frame)
     return half;
 }
 
+/* Boulders the same way. Theirs come every other tick. */
+static Rock drawn_rock(const App *a, int i)
+{
+    Rock r = a->world.rock[i];
+    const Glide *g = &a->rolling[i];
+    if (a->classic || a->glide_level != a->world.no || g->left <= 0 || g->x != r.x || g->y != r.y) return r;
+    r.x = (int16_t)(r.x + lroundf((float)(g->from_x - r.x) * g->left / g->len));
+    r.y = (int16_t)(r.y + lroundf((float)(g->from_y - r.y) * g->left / g->len));
+    return r;
+}
+
 /* After the rules have run: ticks have passed, the last turn `since` ticks ago. */
 static void glide(App *a, float ticks, float since)
 {
@@ -855,6 +884,15 @@ static void glide(App *a, float ticks, float since)
             *g = (Glide){ c->x, c->y, g->x, g->y, len - since, len, 0, g->frame };
         } else g->left -= ticks;
         g->frame = c->frame;
+    }
+    for (int i = 0; i < w->rock_count; i++) {
+        const Rock *q = &w->rock[i];
+        Glide *g = &a->rolling[i];
+        int moved = abs(q->x - g->x) + abs(q->y - g->y);
+        if (q->level != w->no) continue;
+        if (moved && (fresh || moved != 8 || q->kind == PILLAR)) *g = (Glide){ q->x, q->y, q->x, q->y, 0, 1, 0, 0 };
+        else if (moved) *g = (Glide){ q->x, q->y, g->x, g->y, 2 - since, 2, 0, 0 };
+        else g->left -= ticks;
     }
 }
 
@@ -959,6 +997,7 @@ static SDL_FRect use_box(const App *a, int kind, int r, int c)
     float x = (float)(square_x(r, c) - cx), y = (float)(square_y(r, c) - cy), z = (float)a->zoom;
     SDL_FRect q = { x + 4, y + 14, 24, 18 };
     if (kind == USE_ARCH) q = (SDL_FRect){ x - 4, y - 32, 40, 60 };
+    else if (kind == USE_PUSH) q = (SDL_FRect){ x - 5, y - 4, 42, 41 };
     else if (kind == USE_SIGN || (kind == USE_LADDER && world_level((World *)&a->world)->tile[r][c] != 0x25)) q = (SDL_FRect){ x + 6, y - 20, 20, 48 };
     return (SDL_FRect){ q.x * z + a->view_x, q.y * z + a->view_y, q.w * z, q.h * z };
 }
@@ -1486,20 +1525,25 @@ static void memo_key(App *a, SDL_Keycode k)
     else if (k >= SDLK_a && k <= SDLK_l) memo_add(a, hud_memo_sign(&a->world, k - SDLK_a));
 }
 
-/* Modern: turn a little if that puts a Kano door in the line of fire. */
-static void aim_kano(App *a)
+/* Modern: turn a little if that puts a Kano door in the line of fire, or a boulder. 1 if there is one. */
+static int aim_kano(App *a)
 {
     static const int turns[3] = { 0, 1, 7 };
     const Level *lv = lv_of(a);
-    if (a->classic) return;
+    if (a->classic) return 0;
     for (int i = 0; i < 3; i++) {
         int f = (a->hero.facing + turns[i]) & 7, r = a->hero.row, c = a->hero.col;
-        do { r += face_step[f][0]; c += face_step[f][1]; } while (open_square(lv, r, c));
+        do {
+            r += face_step[f][0];
+            c += face_step[f][1];
+            if (f % 2 == 0 && rocks_resting(&a->world, r, c) >= 0) { a->hero.facing = a->world.facing = f; return 1; }
+        } while (open_square(lv, r, c));
         if (r < 0 || c < 0 || r >= lv->h || c >= lv->w || !lv->seen[r][c] || !(lv->sq[r][c].flags & SQ_GATE)) continue;
         if (!(lv->gates[lv->sq[r][c].value].state & 0x20)) continue;
         a->hero.facing = a->world.facing = f;
-        return;
+        return 1;
     }
+    return 0;
 }
 
 /* A rune, potion or the map, from the pack. */
@@ -1519,12 +1563,17 @@ static void cast(App *a, int cls)
 {
     int held = magic_held(&a->world, cls);
     if (!held && !a->classic) { memo_open(a); return; }
-    int spell = cls * 10 + a->world.magic.chosen[cls], px, py, t = a->target;
+    int spell = cls * 10 + a->world.magic.chosen[cls], px, py, t = a->target, was = a->hero.facing;
     if (!a->classic && spell_aimed(spell)) { /* toward the mouse, or the enemy being fought when a gem was clicked */
         if (!panel_mouse(a, &px, &py)) a->hero.facing = a->world.facing = mouse_facing(a);
         else if (t >= 0) a->hero.facing = a->world.facing = facing_to(a, &a->world.fight.c[t]);
     }
-    if (spell == SPELL_KANO) aim_kano(a);
+    if (spell == SPELL_KANO && !aim_kano(a) && !a->classic) { /* nothing to open that way: is there where the hero looked already? */
+        int mouse = a->hero.facing;
+        a->hero.facing = was;
+        if (!aim_kano(a)) a->hero.facing = mouse;
+        a->world.facing = a->hero.facing;
+    }
     magic_cast(&a->world, cls);
     a->last_spell = cls;
     a->aim = !a->classic && spell_aimed(spell) && a->world.magic.casting ? a->hero.facing : -1;
@@ -1838,7 +1887,7 @@ static void draw_menu(App *a)
 
 static void use_name(App *a, int kind, int r, int c, char *out, size_t n)
 {
-    static const char *const word[] = { "", "Read sign", "Climb", "Pull lever", "Keyhole", "Go through", "" };
+    static const char *const word[] = { "", "Speak", "Climb", "Pull lever", "Keyhole", "Go through", "", "Push" };
     snprintf(out, n, "%s", word[kind]);
     if (kind == USE_SLOT && lv_of(a)->tile[r][c] == 0x18) snprintf(out, n, "Slot");
     if (kind != USE_TAKE) return;
@@ -2048,6 +2097,8 @@ static void dress(App *a)
     a->hero.hair = s->made ? s->hair : NULL;
     a->hero.held[0] = look(w, SLOT_RIGHT, 0);
     a->hero.held[1] = look(w, SLOT_LEFT, 0);
+    a->hero.lift = s->aloft ? 4 : 0;
+    a->hero.unseen = hero_unseen(w);
 }
 
 static int gather(App *a, Actor *to, int max)
@@ -2066,6 +2117,19 @@ static int gather(App *a, Actor *to, int max)
             int frame, art = pose(a, i, &frame);
             to[n++] = (Actor){ at.y - at.x + 16, (at.x + at.y) / 2, art, frame, r, k };
         }
+    for (int i = 0; i < w->rock_count && n < max; i++) {
+        int r, k;
+        if (!w->rock[i].live || w->rock[i].level != w->no) continue;
+        const Rock at = drawn_rock(a, i);
+        rock_square(&at, &r, &k);
+        if (r < 0 || k < 0 || r >= lv->h || k >= lv->w || !lv->seen[r][k]) continue;
+        to[n++] = (Actor){ at.y - at.x + 16, (at.x + at.y) / 2, rock_art(w, &at), at.frame, r, k };
+    }
+    const uint8_t *gate = w->story.gate;
+    if (gate[1] && gate[0] == w->no && lv->seen[gate[1]][gate[2]] && n < max) { /* CODE.2 0048:c7c1: a step every 9 clock ticks */
+        static const uint8_t step[4] = { 0, 1, 2, 1 };
+        to[n++] = (Actor){ (gate[2] - gate[1]) * 32, (gate[1] + gate[2]) * 16 - 16, 60, step[(int)fmod(w->played * CLOCK_RATE / 90, 4)], gate[1], gate[2] };
+    }
     return n;
 }
 
@@ -2356,7 +2420,7 @@ static void draw_death(App *a)
     Screen *s = plate(a, 26 * 8, 9 * 8);
     frame_draw(s, &a->game, 0, 0, 26, 9, 33);
     large(a, s, 11, "You have been slain");
-    middle(a, s, 28, "You can go back to your last save.", TINT_NONE);
+    middle(a, s, 28, !a->classic && a->world.fight.dead == DEAD_GAZE ? "Its gaze kills. A mirror protects." : "You can go back to your last save.", TINT_NONE);
     middle(a, s, 48, "Load last save", TINT_NONE);
     frame_outline(s, 44, 45, 120, 14, OUTLINE_BLUE);
     plate_show(a, x, y, k);

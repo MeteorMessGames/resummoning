@@ -224,9 +224,7 @@ static int teleport(World *w, int tile)
 {
     int r, c;
     if (!find_tile(w, tile, &r, &c)) { rules_text(w, TEXT_NOWHERE, NULL); return 0; }
-    rules_weigh(w, w->no, w->row, w->col, -HERO_WEIGHT);
-    world_go(w, w->no, r, c);
-    rules_weigh(w, w->no, r, c, HERO_WEIGHT);
+    rules_travel(w, w->no, r, c);
     return 1;
 }
 
@@ -256,6 +254,14 @@ static int wall_room(World *w, int *row, int *col)
     return t >= 0x17 && t <= 0x23;
 }
 
+/* CODE.2 1f74:0d67, for the whole square. */
+static int gate_room(const World *w, int *row, int *col)
+{
+    const Level *lv = w->levels[w->no];
+    square_ahead(w, row, col);
+    return *row > 0 && *col >= 0 && *row < lv->h && *col < lv->w && lv->tile[*row][*col] >= 0x17 && lv->tile[*row][*col] <= 0x23;
+}
+
 static void shoot_from(World *w, int x, int y, int foe, int kind, int art, int frame, int dir, int bounce, int power)
 {
     for (int i = 0; i < BOLTS_MAX; i++) {
@@ -278,6 +284,7 @@ void magic_shoot(World *w, int spell, int x, int y, int dir, int power)
 {
     int arrow = w->game->art_missile;
     if (spell == 1) for (int i = 0; i < 8; i += 2) shoot_from(w, x, y, 1, BOLT_FIRE, 41, 0, dir + i, 0, power);
+    else if (spell == 0) shoot_from(w, x, y, 1, BOLT_ARROW, arrow, dir + 1, dir, 0, power);
     else if (spell == 3) shoot_from(w, x, y, 1, BOLT_POISON, 65, 0, dir, 0, power);
     else if (spell == 5) shoot_from(w, x, y, 1, BOLT_LIGHTNING, arrow + 1, dir + 1, dir, 0, power);
     else shoot_from(w, x, y, 1, BOLT_FIRE, 41, 0, dir, spell == 2, power);
@@ -315,8 +322,8 @@ static int possible(World *w, int spell)
     case 12: if (!wall_room(w, &r, &c)) no = TEXT_NO_WALL_ROOM; break;
     case SPELL_TELEPORT: if (!find_tile(w, 0x22, &r, &c)) no = TEXT_NOWHERE; break;
     case 17: { int any = 0; for (int i = 0; i < BLOCKS_MAX; i++) any |= w->magic.block[i].live && w->magic.block[i].level == w->no; if (!any) no = TEXT_NO_SPELLS; break; }
-    case 18: no = TEXT_NO_GATEWAY; break;     /* these three need more of the game */
-    case 19: no = TEXT_MEND; break;
+    case 18: if (!gate_room(w, &r, &c)) no = TEXT_NO_GATEWAY; break;
+    case 19: no = TEXT_MEND; break;           /* these two need more of the game */
     case 25: no = TEXT_NO_CREATURE; break;
     case 30: if (flask_hand(w) < 0) no = TEXT_NO_FLASK; break;
     case 31: if (!w->fight.poisoned) no = TEXT_NOT_POISONED; break;
@@ -331,6 +338,15 @@ static void rested(World *w, int by)
 {
     int n = hero_rest(w, by);
     if (n) rules_numbers(w, n == 1 ? 0x97 : 0x3D, n, 0);
+}
+
+/* CODE.2 1f74:25a0. Ahead of a spot behind the middle of the square, by CODE.2 DS:0AE6. */
+void magic_trap(World *w, int spell, int row, int col, int dir)
+{
+    static const uint8_t ahead[8] = { 12, 12, 12, 14, 12, 8, 12, 12 };
+    const int8_t *d = w->game->walls.dir[dir & 7];
+    int x = row * 32 + 16 + d[0] * (ahead[dir & 7] - 24), y = col * 32 + 16 + d[1] * (ahead[dir & 7] - 22);
+    if (level_walkable(world_level(w), x >> 5, y >> 5)) magic_shoot(w, spell, x - d[0] * 6, y - d[1] * 6, dir & 7, dice(w, 6, 10));
 }
 
 /* CODE.2 1f74:141a. power < 0: work it out from the hero's skill. */
@@ -370,6 +386,15 @@ static void effect(World *w, int spell, int power, int by_hero)
     case SPELL_TELEPORT: teleport(w, 0x22); break;
     case 16: practise(w, SORCERY, 3); run_for(w, T_INVISIBLE, power); break;
     case 17: for (int i = 0; i < BLOCKS_MAX; i++) if (m->block[i].level == w->no) m->block[i].left = 0; break;
+    case 18: /* CODE.2 1f74:0e8a: one at a time */
+        practise(w, SORCERY, 5);
+        if (!gate_room(w, &r, &c)) break;
+        w->story.gate[1] = 0;
+        if (gateway_blocked(w, r, c)) { rules_text(w, TEXT_NO_GATEWAY, NULL); break; }
+        w->story.gate[0] = (uint8_t)w->no;
+        w->story.gate[1] = (uint8_t)r;
+        w->story.gate[2] = (uint8_t)c;
+        break;
     case 20: practise(w, ENCHANTRY, 1); rules_text(w, TEXT_FREEZE, NULL); monsters_freeze(w, power * 10 + 100); break;
     case 21: practise(w, ENCHANTRY, 1); rules_text(w, TEXT_LIGHT_SHIELD, NULL); run_for(w, T_LIGHT_SHIELD, power); break;
     case 22: practise(w, ENCHANTRY, 1); rules_text(w, TEXT_FIRE_SHIELD, NULL); run_for(w, T_FIRE_SHIELD, power); break;
@@ -470,6 +495,15 @@ static void fly(World *w, Bolt *b)
     int x = b->x + d[0] * by, y = b->y + d[1] * by, row = x >> 5, col = y >> 5;
     int hit = b->kind == BOLT_KANO ? -1 : monsters_hit_by(w, x, y, !b->foe, b->steps < 3);
     if (hit >= 0) { strike(w, b, hit); b->x = (int16_t)x; b->y = (int16_t)y; burst(w, b, -1, -1); return; }
+    if (gateway_hit_by(w, x, y)) { burst(w, b, -1, -1); return; }
+    int rock = rocks_hit_by(w, x, y);
+    if (rock >= 0) { /* CODE.2 0048:d082: Kano starts a boulder, anything else is lost on it */
+        if (b->kind == BOLT_KANO) {
+            if (w->rock[rock].kind == BOULDER) { rock_roll(w, rock, b->dir, 0); if (!b->foe) practise(w, SORCERY, 5); }
+            b->burst = 1;
+        } else burst(w, b, -1, -1);
+        return;
+    }
     if (b->foe && hero_hit_by(w, x, y)) {
         int power = b->power, kind = b->kind;
         burst(w, b, -1, -1);
@@ -488,6 +522,7 @@ static void beat(World *w)
 {
     Magic *m = &w->magic;
     monsters_beat(w);
+    gear_beat(w);
     /* The original gives a point back every fourth beat; Modern does every beat. */
     if (!w->small_pack || m->rest == 0) { if (m->points < m->points_max) m->points++; m->rest = 3; }
     else m->rest--;

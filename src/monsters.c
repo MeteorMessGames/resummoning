@@ -11,7 +11,7 @@ enum { TEXT_WEAPON_CLASS = 0x2E, TEXT_TOO_CLOSE = 0x28, TEXT_ABSORBED = 0x3A, TE
 
 /* NPC record: see docs/formats.md. */
 enum { N_NAMED, N_HP = 2, N_HP_DICE, N_ARMOUR, N_ATTACK, N_FACING, N_ART, N_FRAMES, N_DAMAGE, N_AGILITY, N_DELAY, N_SPELL, N_WEAK, N_FLAGS };
-enum { F_PEACEFUL = 4, F_TALKS = 8, F_CORPSE = 0x10, F_VENOM = 0x40, F_BUMPS = 0x80, F_HOSTILE = 0x100, F_FLIES = 0x200, F_IMMUNE = 0x400,
+enum { F_PEACEFUL = 4, F_TALKS = 8, F_CORPSE = 0x10, F_VENOM = 0x40, F_BUMPS = 0x80, F_HOSTILE = 0x100, F_FLIES = 0x200, F_IMMUNE = 0x400, F_GAZE = 0x800,
        F_FOREVER = 0x1000, F_FIREPROOF = 0x2000, F_GROUNDED = 0x4000, F_NO_POISON = 0x8000 };
 enum { LEADER = 35, LEADERS_GUARD = 43, STAFF_INCARNATE = 49, REFLECTION = 121 };
 enum { SERPENT_STAFF = 138, SILVER_SWORD = 191, RUSTED = 99, WARMONGER = 100, ABSORBER = 120, POISON_FLASK = 130, POISON_ARROW = 151, PLAIN_ARROW = 153,
@@ -123,6 +123,7 @@ static int floor_for(const World *w, const Creature *c, int x, int y)
 
 static int bump_creature(const World *w, const Creature *c, int x, int y)
 {
+    if (rocks_near(w, x, y, c->x, c->y)) return 1;
     for (int i = 0; i < w->fight.count; i++) {
         const Creature *o = &w->fight.c[i];
         if (o == c || !here(w, o) || o->hp <= 0) continue;
@@ -294,7 +295,7 @@ int hero_normal(const World *w, int a)
     const Magic *m = &w->magic;
     int n = m->attribute[a] - (m->timer[a] ? 2 : 0);
     if (m->timer[T_RAGE]) n -= a == STRENGTH || a == ENDURANCE ? 2 : a == AGILITY ? -2 : 0;
-    return n + (a == ENDURANCE ? w->fight.tired : 0);
+    return n - w->story.gear[a] + (a == ENDURANCE ? w->fight.tired : 0);
 }
 
 /* CODE.2 1f74:19bd and 1f74:7708. Sandals and boots help, by their effect numbers (1f74:1d06). */
@@ -357,6 +358,8 @@ void hero_hurt(World *w, int damage, int poison, int kind)
     Magic *m = &w->magic;
     if (f->dead) return;
     if (m->timer[T_RAGE]) damage *= 2;
+    if (gear_worn(w, GEAR_CHAIN)) damage -= damage >> 2;
+    if (gear_worn(w, GEAR_PLATE)) damage -= damage * 4 / 10;
     if (damage < 1) damage = 1;
     if (kind == HIT_FIRE && m->timer[T_FIRE_SHIELD]) damage = 1;
     if (kind == HIT_LIGHTNING && m->timer[T_LIGHT_SHIELD]) damage = 1;
@@ -520,15 +523,21 @@ void monsters_zap(World *w, int i)
 static void strike_hero(World *w, Creature *c)
 {
     const uint8_t *r = creature_info(w, c->id);
-    const Magic *m = &w->magic;
     int fair = 1 + roll(w, 20), sum = (r[N_AGILITY] - hero_agility(w)) / 2 + r[N_ATTACK] + fair;
     int behind = (((w->facing + 1) & 7) >> 1) == c->dir;
-    if (m->timer[T_RAGE]) sum += 4;
-    if (m->timer[T_INVISIBLE]) sum -= 4;
+    if (w->magic.timer[T_RAGE]) sum += 4;
+    if (hero_unseen(w)) sum -= 4;
+    if (gear_worn(w, GEAR_FEAR)) sum -= 4;
     if (behind) sum += 4;
     if (sum < 1) sum = 1;
+    if ((creature_flags(w, c) & F_GAZE) && !gear_worn(w, GEAR_MIRROR)) { /* hit or miss, and nothing brings the hero back */
+        w->magic.health = 0;
+        w->fight.dead = DEAD_GAZE;
+        return;
+    }
     if (sum < 12) { rules_numbers(w, TEXT_WAS_MISSED, sum, 0); return; }
     int damage = dice_byte(w, r[N_DAMAGE]);
+    if (fair != 20 && gear_worn(w, GEAR_FEAR)) damage -= damage / 4;
     if (behind) damage *= 2;
     rules_numbers(w, TEXT_WAS_HIT, sum, damage);
     hero_hurt(w, damage, (creature_flags(w, c) & F_VENOM) && !roll(w, 4), HIT_WEAPON);
@@ -583,7 +592,7 @@ static void turn(World *w, Creature *c)
     }
     int dir = c->dir;
     if (!c->timer) {
-        if (hostile && !w->magic.timer[T_INVISIBLE]) { dir = toward_hero(w, c); c->timer = 1; }
+        if (hostile && !hero_unseen(w)) { dir = toward_hero(w, c); c->timer = 1; }
         else { dir = roll(w, 5); c->timer = (uint8_t)(5 + roll(w, 5) + (dir == 4 ? 10 : 0)); }
     }
     if (dir > 3) { c->dir = 4; c->timer--; return; }
@@ -601,7 +610,7 @@ static void turn(World *w, Creature *c)
     if (by > 0) {
         move_to(w, c, c->x + way[dir][0] * by, c->y + way[dir][1] * by);
         if (!c->live) return;
-        if (spell && !roll(w, 10) && (!hostile || !w->magic.timer[T_INVISIBLE])) {
+        if (spell && !roll(w, 10) && (!hostile || !hero_unseen(w))) {
             c->flags |= C_PAUSE;
             if (hostile) c->dir = (uint8_t)toward_hero(w, c);
             c->frame = (uint8_t)(c->dir + frames - 4);
@@ -682,7 +691,7 @@ static void missile_flies(World *w, Missile *m)
     const int8_t *d = w->game->walls.dir[m->dir];
     for (int k = 0; k < 2; k++) { /* two of the original's clock ticks */
         int x = m->x + d[0] * by, y = m->y + d[1] * by;
-        if (!level_walkable(world_level(w), x >> 5, y >> 5) || world_blocked(w, x >> 5, y >> 5)) { land(w, m); return; }
+        if (!level_walkable(world_level(w), x >> 5, y >> 5) || world_blocked(w, x >> 5, y >> 5) || rocks_hit_by(w, x, y) >= 0 || gateway_hit_by(w, x, y)) { land(w, m); return; }
         m->x = (int16_t)x;
         m->y = (int16_t)y;
         int i = monsters_hit_by(w, x, y, m->by_hero, m->left > 125), kind = m->arrow ? HIT_MISSILE : HIT_WEAPON;
@@ -713,7 +722,7 @@ int attack_action(const World *w, int hand, int button)
     if (button > 1) return 0;
     const uint8_t *o = info(w, item);
     int act = o[4 + button], type = w->item[item].type, k = (o[OB_KIND] & 0x3F) - K_BLADE;
-    if ((o[OB_KIND] & 0x40) && act >= 100 && act < 255 && k >= 0 && k < WEAPONS && w->fight.skill[k] < act % 10) return 255;
+    if ((o[OB_KIND] & 0x40) && act >= 100 && act < 255 && k >= 0 && k < WEAPONS && hero_skill(w, k) < act % 10) return 255;
     if (act > 10 && act < 100) {
         int left = type >= SPECIAL && type <= SPECIAL_END ? w->fight.charge[type - SPECIAL] : o[OB_CHARGES] ? w->item[item].charges : 0;
         if (!left) return 255;
@@ -759,7 +768,8 @@ static void strike(World *w, int slot, int which, int target)
     int behind = (((w->facing + 1) & 7) >> 1) == c->dir;
     int sum = (hero_agility(w) - r[N_AGILITY]) / 2 + 1 + roll(w, 20) + (m->attribute[ACCURACY] - 12) / 2;
     if (m->attribute[ENDURANCE] < 10) sum += m->attribute[ENDURANCE] - 10;
-    if (k >= 0) sum += f->skill[k] - 1;
+    if (k >= 0) sum += hero_skill(w, k) - 1;
+    if (gear_worn(w, GEAR_LUCK)) sum += 2;
     if (m->timer[T_WEAPONS]) sum += 1;
     if (m->timer[T_RAGE]) sum += 4;
     if (behind) sum += 4;
@@ -773,9 +783,10 @@ static void strike(World *w, int slot, int which, int target)
     }
     int damage = item >= 0 ? dice_byte(w, info(w, item)[6 + which]) : dice(w, 2, 2);
     if (damage > 0) {
-        if (k >= 0) damage += f->skill[k] + (m->timer[T_WEAPONS] ? 1 : 0);
+        if (k >= 0) damage += hero_skill(w, k) + (m->timer[T_WEAPONS] ? 1 : 0);
         if (behind) damage *= 2;
         if (m->timer[T_RAGE]) damage += damage >> 1;
+        if (gear_worn(w, GEAR_LUCK)) damage += 2;
         if (item >= 0 && kind == r[N_WEAK]) damage += damage >> 2;
         if (item >= 0) damage += m->attribute[STRENGTH] - 10;
         if (creature_flags(w, c) & F_IMMUNE) damage = type == SILVER_SWORD ? dice_byte(w, info(w, item)[7]) : 0;
@@ -817,7 +828,7 @@ int hero_throw_path(const World *w, int hand, int dir, int16_t at[][2], int max,
     for (int left = throw_range(w, item); left > 0 && n < max; left--) {
         x += d[0] * by;
         y += d[1] * by;
-        if (!level_walkable(world_level((World *)w), x >> 5, y >> 5) || world_blocked(w, x >> 5, y >> 5)) break;
+        if (!level_walkable(world_level((World *)w), x >> 5, y >> 5) || world_blocked(w, x >> 5, y >> 5) || rocks_hit_by(w, x, y) >= 0 || gateway_hit_by(w, x, y)) break;
         at[n][0] = (int16_t)x;
         at[n++][1] = (int16_t)y;
         if ((*hit = monsters_hit_by((World *)w, x, y, 1, left > 125)) >= 0) break;
@@ -927,6 +938,7 @@ void hero_turn(World *w)
     Fight *f = &w->fight;
     for (int h = 0; h < 2; h++) if (f->cool[h]) f->cool[h]--;
     if (f->swing_for) f->swing_for--;
+    gear_turn(w);
     if (f->poisoned && !roll(w, 40)) hero_hurt(w, 1 + roll(w, 2), 0, HIT_WEAPON);
     magic_turn(w);
 }

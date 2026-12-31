@@ -64,7 +64,7 @@ becomes WarMonger (100) after 250 damage.
 | 92 | lightning, with the weapon's second dice |
 | 93 | battle rage |
 
-66 is not certain (it may open doors). 128 and up are powers of worn gear, not in the port yet.
+66 is not certain (it may open doors). 128 and up are powers of worn gear, below.
 
 ## Keys
 CODE.2 0048:02e1, a jump for each key. What the port does with them is in `README.md`.
@@ -89,6 +89,53 @@ CODE.2 0048:922b, checked in DOSBox. The script language is in `formats.md`; `sr
 ## Skulls
 CODE.2 0048:0831, checked in DOSBox. Font 0 (8x12), centred in 320, first line at 51, 13 apart, straight over the dungeon.
 Lines are the length divided by (width / 320 + 1), stretched to the next space, or cut at the last one if too wide.
+
+## Gateway
+Read from the code, not compared in DOSBox. CODE.2 1f74:1226 (allowed?), 0e8a (cast), 0048:44f3 (walked into), c7c1 (pictures), 44d5 (back).
+- Needs a tile 0x17 to 0x23 on the square ahead, else TEXT 0x6F and nothing is spent. Casting gives 5 sorcery practice, removes any
+  older gateway, then fails with 0x6F if anybody, a body, a boulder, a sign or the like is in the way.
+- It stands at (row * 32 - 8, col * 32 - 24), box { 42, 8, 10, 16 } in the terms of `src/rocks.c`. Picture 60, a step every 9 clock
+  ticks: 0, 1, 2, 1. It does not wear off, but goes when the hero leaves the level.
+- Walking into it keeps level, row and column as the place to be sent back to (`Story.home`) and leads to level 30, row 60, column 26.
+  The way back is conversation action 42, which `src/talk.c` already does.
+
+## Powers of worn gear
+Read from the code, not compared in DOSBox. In the port (`src/gear.c`) except 207, which needs the harmful floors. CODE.2 1f74:1d06 puts on, 230e takes off (effect - 128).
+Any of the figure's eight slots counts, the hands too (1f74:43c3). Flags are in DS:6fd1.
+
+| Effect | Does |
+|---|---|
+| 140, 141 | damage to the hero less a quarter, less four tenths; before armour, at least 1 |
+| 142 | creatures hit 4 worse, and for a quarter less unless they rolled 20 |
+| 143 | levitation: no weight on plates, no pits, portals or harmful floors; drawn 4 pixels higher |
+| 144, 159 | missile skill + 3, axe skill + 2 |
+| 151, 204 | each of the hero's turns, 1 in 30: 2d2 health, 2d2 spell points |
+| 176 to 193 | attribute (n - 176) / 3 up by (n - 176) % 3 + 1; the normal value stays |
+| 195 | + 2 to hit and to damage |
+| 199 | as the Invisibility spell; both leave only the feet drawn (1f74:2d13) |
+| 207 | no harm from burning floors |
+| 219 | protects from gazes |
+
+Worn 139, 143, 150, 151, 176 to 193, 199 and 204 lose a use every beat and vanish at 0 (1f74:4086, TEXT 0x32); 0 to begin with lasts for ever.
+
+## Gaze
+CODE.2 0048:b8b5: when a creature with flag 0x800 (kind 84, all 22 on level 5) attacks, hit or miss, the hero dies at once without
+effect 219. Coming back to life once does not help.
+
+## Harmful floors
+Read from the code, not in the port. CODE.2 0048:4697 and 0c5c; the kind of level is header word 11.
+- Kind 2 (level 28): tiles 0x1B to 0x1E burn for 2d2 at each step and each beat, unless effect 207 or levitation.
+- Kind 1: tile 0x1D hurts for 1 at each step, 0x1E takes a spell point.
+- Levels with water: tile 0x1E hurts for 1 each beat. An open pit does 4d5 to whoever falls in.
+
+## Boulders and pillars
+CODE.2 0048:c5fe (rolling), c5a7 (start), c491 (the hero's push), aa1b (pillars), 45f8 (plates, portals, pits); pushing checked in DOSBox.
+- A boulder moves 8 units every 4 clock ticks. Walking into one along a row or column sends it off; it stops at the first thing it
+  meets and passes the push on to another boulder. Some roll to and fro for ever.
+- What stops one takes 3d4. Walking against a rolling one takes 2d3. Kano starts one too; other spells and missiles are lost on it.
+- Pillars (the level's flag byte) slide with the hero, 3 clock ticks slower a step, and tire them.
+- Both weigh 100 on a plate, a boulder only once it has moved. Pits, ladders down, closing gates and a portal onto something destroy them.
+- Trap spells (script command 9) do 6d10.
 
 ## Hero
 - Level titles are TEXT 0x15 to 0x20, Wayfarer to Vanquisher. Level 2 needs 500 experience; a weapon

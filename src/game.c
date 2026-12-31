@@ -223,6 +223,8 @@ static void draw_haired(Screen *s, Game *g, int part, int frame, int x, int y, c
 static void draw_hero(Screen *s, Game *g, const Hero *h, int x, int y)
 {
     int d = (h->facing + 1) & 7, f = h->step * 8 + d, legs = h->step < 6 ? f : d;
+    y -= h->lift;
+    if (h->unseen) { draw_image(s, g, g->art_hero + 1, legs, x, y + 18); return; } /* CODE.2 1f74:2d13: only the feet */
     for (int i = 0; i < 2; i++) draw_held(s, g, h, i, f, 0, x, y);
     draw_image(s, g, g->art_hero, legs, x, y + 13);
     draw_image(s, g, g->art_hero + 1, legs, x, y + 18);

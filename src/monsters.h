@@ -34,6 +34,8 @@ typedef struct {
     uint16_t rust;                       /* damage done with the Rusted Blade */
 } Fight;
 
+enum { DEAD = 1, DEAD_GAZE };
+
 struct World;
 void monsters_start(struct World *w, int with_items); /* fills every level from the player's LEVELS */
 void monsters_tick(struct World *w);                  /* 1/9 second */

@@ -10,6 +10,8 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
 | `src/world.c` | rules: items, gates, plates, scripts, saves; `world_tick` is one step of the clock |
 | `src/magic.c` | rules: spells, bolts, runes, potions |
 | `src/monsters.c` | rules: creatures, fighting, armour, experience, missiles |
+| `src/rocks.c` | rules: boulders and pillars, and the Gateway spell's gateway |
+| `src/gear.c` | rules: what enchanted gear does while worn |
 | `src/talk.c` | rules: runs the conversation scripts; `World.talk` is the window to show, `World.story` what is saved |
 | `src/ogsave.c` | reads the original's saves (`docs/formats.md`) into a world |
 | `src/create.c` | making a hero: the rules, the story (Classic) and the sheet (Modern); draws and takes keys without a window |
@@ -25,7 +27,7 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
 
 ## Things to know
 - `World` holds the whole game state and is what a save contains. The save format is `RESUM04`, with the
-  seconds played, the size of `Story` and `Story` itself at the end (missing in the first 04 files);
+  seconds played, the size of `Story` and `Story` itself, then how many `Rock`s and the rocks (each missing in earlier 04 files);
   01 to 03 still load. Changing `World`, `Magic` or `Fight` needs a new version and an upgrade path,
   and `old_save` in the test makes old files to check it.
 - `Story` may grow at its end without a new version. `World.talk` is not saved: quitting ends the conversation first.

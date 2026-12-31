@@ -55,6 +55,9 @@ void level_light(Level *lv, int row, int col);
 /* Reshapes walls that border unseen squares. Call after level_light(). */
 void level_shape(Level *lv, const WallRules *wr);
 int level_walkable(const Level *lv, int row, int col);
+/* Boulders and pillars, which only the start of a level needs. Returns how many. */
+typedef struct { uint8_t row, col, pillar, state, dir; } RockStart;
+int level_rocks(const Archive *levels, uint32_t index, RockStart *out, int max);
 const Thing *level_thing(const Level *lv, int row, int col);
 
 #endif
