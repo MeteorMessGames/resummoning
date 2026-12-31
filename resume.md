@@ -37,16 +37,8 @@ switch that puts the original's behaviour back.
 Done: data readers, drawing, walking, doors, levers, plates, items, containers, worn gear, magic,
 the character panel, map, saves, Modern/Classic switch, monsters and fighting.
 
-**Git state:** the last commit is `9ed689e` (magic). **Monsters and combat, and these documents, are
-not committed yet**: `src/monsters.c`, `src/monsters.h` and changes across `src/` and `tests/`.
-Run `git status` to see whether that is still so. The builds on the owner's other machines are
-also from before combat.
-
-**Do this first:** on 2026-12-31 the owner was shown the mockup and asked: commit combat and these
-documents, push them to the private MeteorMessGames/resummoning repository, and put the new build on
-the Windows desktop and the laptop? The answer was "after i clear gonna clear now", so it was left for
-the next chat. Nothing of it has been done. When the owner says to go on, do all of it (steps in
-`work/local-notes.md`), then replace this paragraph.
+**Git state:** monsters, combat and these documents were approved, committed (`b02fbed`) and pushed on
+2026-12-31. The Windows desktop and the laptop have that build; it has not been started on either yet.
 
 The mockup (link in `work/local-notes.md`) has seven real frames. The owner asked for the roll text in
 Modern too; it is in.
@@ -62,15 +54,14 @@ What the combat visuals are:
 - Both modes: keys 1 to 3 right hand, 4 to 6 left hand; the death box loads the newest save.
 
 ## Next steps, in order
-1. Commit, push and deliver combat, as above.
-2. Try on screen what has only been tested as rules or not at all: bows, throwing, attack spells and
+1. Try on screen what has only been tested as rules or not at all: bows, throwing, attack spells and
    wands on monsters, monsters that cast, a kill and its loot, dying in Classic. The Windows
    build fights fine under Wine; it has not been tried on real Windows since combat went in.
-3. **Conversations** (`INTERACT`, `KEYWORDS`, people): not started, file formats not decoded.
+2. **Conversations** (`INTERACT`, `KEYWORDS`, people): not started, file formats not decoded.
    Until then clicking a person says talking is not in yet, and the Kano Parchment that Otto gives
    lies on the floor in front of them (`magic_give_kano` in `src/magic.c`; remove it then).
-4. Character creation (now everyone starts as the same beginning sorcerer).
-5. Loading the original's saves, sound and music, intro, ending, then MT-32. See `docs/plan.md`.
+3. Character creation (now everyone starts as the same beginning sorcerer).
+4. Loading the original's saves, sound and music, intro, ending, then MT-32. See `docs/plan.md`.
 
 ## Known gaps
 - Powers of enchanted worn gear (amulets, Boots of Speed and so on, effects 128 and up) do nothing

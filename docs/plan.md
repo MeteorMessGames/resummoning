@@ -17,7 +17,7 @@
 ## Step 8
 - [x] Objects, gates, plates, levers, containers, signs
 - [x] Magic: parchments, memorising, casting, runes, potions
-- [x] Monsters and combat: rules done and tested; see `resume.md` for what is left to try and approve
+- [x] Monsters and combat: done and approved; see `resume.md` for what is left to try on screen
 - [ ] Conversations and people
 - [ ] Character creation
 - [ ] Loading the original's saves (`*.SAV`)
