@@ -1,0 +1,52 @@
+/* The rules: levels that remember changes, items, gates, plates, levers and links.
+ * Nothing here knows about windows or drawing. */
+#ifndef WORLD_H
+#define WORLD_H
+#include "game.h"
+
+enum { LEVELS_MAX = 64, ITEMS_MAX = 6000, PACK_MAX = 48, HERO_WEIGHT = 100 };
+
+typedef struct { uint8_t type, used; uint16_t charges; int16_t next, inside; } Item;
+
+/* Fields of a 15-byte OBJECTS record. */
+enum { OB_SIZE, OB_NAME, OB_WEIGHT, OB_HOLDS, OB_CHARGES = 9, OB_ICON, OB_FLAGS, OB_KIND = 13 };
+
+typedef struct {
+    Game *game;
+    Level *levels[LEVELS_MAX];
+    int count, no, row, col;     /* current level and the hero's square */
+    Item item[ITEMS_MAX];
+    int16_t pack[PACK_MAX];      /* carried items, -1 when empty */
+    uint32_t seed;
+    int moved;                   /* the rules moved the hero: 1 same level, 2 new level */
+    int dirty;                   /* walls or gates changed: light the level again */
+    char say[512];               /* message for the player; empty when read */
+} World;
+
+int world_open(World *w, Game *g);              /* 0 on success */
+void world_close(World *w);
+Level *world_level(World *w);
+void world_go(World *w, int level, int row, int col);
+void world_enter(World *w, int row, int col);   /* the hero stepped onto a square */
+void world_tick(World *w);                      /* 1/9 second: gates slide */
+
+/* Archways, ladders: walking against the square in direction dr, dc. Returns 1 if it led somewhere. */
+int world_push(World *w, int row, int col, int dr, int dc);
+
+enum { USE_NONE, USE_SIGN, USE_LADDER, USE_LEVER, USE_SLOT, USE_ARCH, USE_TAKE };
+int world_use_kind(World *w, int row, int col);  /* what using this square would do */
+void world_use(World *w, int row, int col);
+int world_take(World *w, int row, int col, int item); /* item -1: the top one. Returns pack slot or -1 */
+int world_drop(World *w, int slot, int row, int col); /* 1 if dropped */
+int world_pack_into(World *w, int slot, int box);  /* pack slot into a carried container */
+int world_unpack(World *w, int slot);            /* moves a container's contents to the pack */
+
+/* A save holds every level as the hero left it. 0 on success; a failed load changes nothing. */
+int world_save(const World *w, const char *path);
+int world_load(World *w, const char *path);
+
+const uint8_t *object_info(const Game *g, int type);
+void item_name(const World *w, int item, char *out, size_t n);
+int item_weight(const World *w, int item);
+int pack_weight(const World *w);
+#endif

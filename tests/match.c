@@ -33,7 +33,7 @@ int main(int argc, char **argv)
         for (int r = 0; r < lv.h; r++) for (int c = 0; c < lv.w; c++) {
             if (!level_walkable(&lv, r, c)) continue;
             level_light(&lv, r, c); level_shape(&lv, &g.walls);
-            draw_level(&s, &g, &lv, NULL, square_x(r, c) - 160, square_y(r, c) - 48);
+            draw_level(&s, &g, &lv, NULL, square_x(r, c) - 160, square_y(r, c) - 48, NULL, NULL);
             long d = diff(&g, s.px, 37, best, NULL);
             if (d < best) { best = d; bl = l; br = r; bc = c; }
         }
@@ -41,11 +41,11 @@ int main(int argc, char **argv)
     level_load(&g.levels, (uint32_t)bl, &lv); level_light(&lv, br, bc); level_shape(&lv, &g.walls);
     int bx = 0, by = 0, same = 0; best = LONG_MAX;
     for (int dy = -24; dy <= 24; dy++) for (int dx = -40; dx <= 40; dx++) {
-        draw_level(&s, &g, &lv, NULL, square_x(br, bc) - 160 + dx, square_y(br, bc) - 48 + dy);
+        draw_level(&s, &g, &lv, NULL, square_x(br, bc) - 160 + dx, square_y(br, bc) - 48 + dy, NULL, NULL);
         long d = diff(&g, s.px, 1, best, &same);
         if (d < best) { best = d; bx = dx; by = dy; }
     }
-    draw_level(&s, &g, &lv, NULL, square_x(br, bc) - 160 + bx, square_y(br, bc) - 48 + by);
+    draw_level(&s, &g, &lv, NULL, square_x(br, bc) - 160 + bx, square_y(br, bc) - 48 + by, NULL, NULL);
     diff(&g, s.px, 1, LONG_MAX, &same);
     printf("level %d row %d col %d, offset %d,%d: %d.%d%% of pixels match\n", bl, br, bc, bx, by, same / 10, same % 10);
     f = fopen(argv[3], "wb"); fprintf(f, "P6 %d %d 255\n", W, H);

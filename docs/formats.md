@@ -42,9 +42,40 @@ Same archive layout; 41 levels. Each level:
 - `height * width` tile bytes. 0x00-0x0E walls, 0x17-0x28 floor kinds, 0xFF rock.
 - Square records until row or column is 0xFF: `row, col, n, n item bytes, flag,
   type`, then 0-5 bytes by type (table in `src/level.c`).
-- Two blocks, each `u16 length` + data. Not decoded yet.
+- Two blocks, each `u16 length` + data: sign texts (NUL-separated), then scripts
+  (each a count, then that many 5-byte commands).
 
 All 41 levels parse to the last byte.
+
+### Square records
+An item that follows a container goes inside it if it fits, else it is lost.
+
+| type | meaning | extra bytes |
+|---|---|---|
+| 1 | wall decoration | picture set and frame as decimal digits |
+| 2 | rune | not used |
+| 3 | portal (tile 0x24) | flags (0x80 active, 4 second target), row step x2, column step x2 |
+| 4 | gate | state: bits 0-2 position (4 open), 8 opening, 0x10 moving, 0x40 along columns |
+| 6 | boulder | picture, state |
+| 7 | mechanism | kind, inactive, wanted item or weight, script on, script off |
+| 8 | way to another level | look (0 ladder up, 1 ladder down, 2 closed pit, 3 pit, 4 archway), level, row, column |
+| 9 | character or monster | id |
+| 10 | altar | 1 byte |
+| 11 | sign | text number |
+
+Mechanism tiles: 0x17/0x18 key/coin slot, 0x19/0x1A lever, 0x1F/0x20 pressure
+plate up/down. The hero, monsters and boulders weigh 100 on a plate.
+
+### Script commands
+`op, row, col, a, b`. 0 on, 1 off, 2 toggle (gates, portals, pits, mechanisms);
+3 set script a of a mechanism to b; 4 change sign text; 5-7 boulders; 8 shoot an
+item; 9 cast; 10 set a mechanism's wanted value; 11 create item a. Script 255 is none.
+
+## OBJECTS
+`u16 count`, `u16 first name in TEXT`, then 15 bytes each: 0 size (low 4 bits),
+1 name, 2 weight, 3 container (low 4 bits + 1 slots, high 4 bits largest size),
+9 uses, 10 icon, 13 kind (0x40 weapon, 0x80 two-handed). Pictures are the INIT
+bases in words 3 (pack) and 5 (floor) plus the icon number.
 
 ## INIT (3210 bytes)
 Starts with `u16` art bases (word 9 hero, 11 tiles, 12 NPC, 13 decorations).

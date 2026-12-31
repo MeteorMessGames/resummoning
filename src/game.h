@@ -8,11 +8,13 @@ typedef struct {
     uint8_t palette[768];       /* 8-bit RGB */
     uint8_t *init;              /* INIT: tuning numbers and picture bases */
     size_t init_len;
-    int art_tiles, art_hero, art_npc, art_decor;
+    int art_tiles, art_hero, art_npc, art_decor, art_icon, art_floor_item;
     int start_level, start_row, start_col;
     uint8_t edge[20];           /* which wall ends each wall shape has */
     uint8_t body[10];           /* first body frame for each step */
     WallRules walls;
+    uint8_t *objects;           /* OBJECTS: 4-byte header, then 15 bytes for each kind */
+    int object_count, object_text; /* TEXT number of the first name */
     Image *cache;               /* one per RESOURCE entry, loaded on demand */
     uint8_t *cached;
 } Game;
@@ -29,8 +31,11 @@ void draw_image(Screen *s, Game *g, int id, int frame, int x, int y);
 /* facing: 0 is one row up (up-right on screen), then clockwise. step: 0-5 walk. */
 typedef struct { int row, col; int dx, dy; int facing, step; } Hero;
 
+/* Fills in the pictures of items lying on a square: up to max, top one last. */
+typedef int (*FloorItems)(void *who, int row, int col, int *art, int max);
+
 /* Draws the lit part of the level with world point (camx, camy) at top left. */
-void draw_level(Screen *s, Game *g, const Level *lv, const Hero *hero, int camx, int camy);
+void draw_level(Screen *s, Game *g, const Level *lv, const Hero *hero, int camx, int camy, FloorItems items, void *who);
 
 /* World pixel position of a square's top left corner. */
 static inline int square_x(int row, int col) { return (col - row) * 32; }

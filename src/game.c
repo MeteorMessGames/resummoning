@@ -41,6 +41,8 @@ const char *game_open(Game *g, const char *folder)
     g->art_tiles = word(g->init, 11);
     g->art_npc = word(g->init, 12);
     g->art_decor = word(g->init, 13);
+    g->art_icon = word(g->init, 3);
+    g->art_floor_item = word(g->init, 5);
     g->start_level = g->init[g->init_len - 4];
     g->start_row = g->init[g->init_len - 3];
     g->start_col = g->init[g->init_len - 2];
@@ -55,6 +57,10 @@ const char *game_open(Game *g, const char *folder)
     memcpy(g->walls.over, code + DS + 0x659, sizeof g->walls.over);
     memcpy(g->body, code + DS + 0x78a, sizeof g->body);
     free(code);
+    g->objects = slurp(folder, "OBJECTS", &n);
+    g->object_count = g->objects && n >= 19 ? word(g->objects, 0) : 0;
+    if (g->object_count < 2 || g->object_count > 256 || n < 4 + 15 * (size_t)g->object_count) { game_close(g); return "OBJECTS is missing or damaged."; }
+    g->object_text = word(g->objects, 1);
     g->cache = calloc(g->res.count, sizeof *g->cache);
     g->cached = calloc(g->res.count, 1);
     if (!g->cache || !g->cached) { game_close(g); return "Out of memory."; }
@@ -68,6 +74,7 @@ void game_close(Game *g)
     free(g->cache);
     free(g->cached);
     free(g->init);
+    free(g->objects);
     archive_close(&g->res);
     archive_close(&g->levels);
     archive_close(&g->text);
@@ -117,7 +124,7 @@ static void wall_square(Screen *s, Game *g, const Level *lv, int r, int c, int x
 {
     int t = lv->shape[r][c], id = g->art_tiles + lv->art[0];
     const Square *q = &lv->sq[r][c];
-    if (q->flags & SQ_DOOR) {
+    if (q->flags & SQ_LINK) {
         int f = t == 3 ? 4 : 1;
         id = g->art_tiles + lv->art[5];
         draw_image(s, g, id, f - 1, x, y - 16);
@@ -152,7 +159,24 @@ static void draw_hero(Screen *s, Game *g, const Hero *h, int x, int y)
     draw_image(s, g, g->art_hero + 2, d, x + 8, y);
 }
 
-void draw_level(Screen *s, Game *g, const Level *lv, const Hero *hero, int camx, int camy)
+/* CODE.2 0048:2aa7: a gate is two pictures that slide apart. */
+static void draw_gate(Screen *s, Game *g, const Level *lv, const Gate *q, int x, int y)
+{
+    int k = q->state & 7, id = g->art_tiles + lv->art[3];
+    if (k == 4) return;
+    if (k > 4) {
+        draw_image(s, g, g->art_tiles + 0x39, (k - 5) * 4, x - 17, y - 3);
+        draw_image(s, g, g->art_tiles + 0x39, (k - 5) * 4 + 1, x + 15, y - 14);
+    } else if (q->state & 0x40) {
+        draw_image(s, g, id + 1, k * 2, x - 14, y - 14);
+        draw_image(s, g, id + 1, k * 2 + 1, x + 18, y - 3);
+    } else {
+        draw_image(s, g, id, k * 2, x - 17, y - 3);
+        draw_image(s, g, id, k * 2 + 1, x + 15, y - 14);
+    }
+}
+
+void draw_level(Screen *s, Game *g, const Level *lv, const Hero *hero, int camx, int camy, FloorItems items, void *who)
 {
     memset(s->px, 0, (size_t)s->w * s->h);
     int last = lv->h + lv->w - 2;
@@ -176,8 +200,13 @@ void draw_level(Screen *s, Game *g, const Level *lv, const Hero *hero, int camx,
                         draw_image(s, g, g->art_tiles + lv->art[2], t - 0x1F, x - 16, y + 8);
                     else if (t == 0x28)
                         draw_image(s, g, g->art_tiles + 0x37, 0, x - 1, y + 16);
-                } else if (t < 0x0F) {
-                    wall_square(s, g, lv, r, c, x, y);
+                    int art[8], n = items && t >= 0x16 && t <= 0x28 ? items(who, r, c, art, 8) : 0;
+                    for (int i = 0; i < n; i++) draw_image(s, g, art[i], 0, x + 8, y + 13 + (t == 0x20 ? 4 : 0));
+                } else {
+                    if (t < 0x0F) wall_square(s, g, lv, r, c, x, y);
+                    if (lv->sq[r][c].flags & SQ_GATE) draw_gate(s, g, lv, &lv->gates[lv->sq[r][c].value], x, y);
+                    if (lv->sq[r][c].flags & SQ_THING)
+                        draw_image(s, g, level_thing(lv, r, c)->kind == THING_SIGN ? 0x38 : 0x63, 0, x + 8, y - 20);
                 }
             }
             if (pass == 2 && hero && hero->row + hero->col == k)
