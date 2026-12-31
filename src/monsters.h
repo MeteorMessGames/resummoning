@@ -37,6 +37,7 @@ typedef struct {
 struct World;
 void monsters_start(struct World *w, int with_items); /* fills every level from the player's LEVELS */
 void monsters_tick(struct World *w);                  /* 1/9 second */
+void hero_turn(struct World *w);                      /* every hero_delay clock ticks */
 void monsters_leave(struct World *w);                 /* the hero leaves the level: things in the air land */
 void monsters_beat(struct World *w);                  /* every six seconds */
 
@@ -60,6 +61,9 @@ int attack_near(const struct World *w, int creature);     /* close enough to hit
 /* target: who to hit, or -1 for whoever is in front. Returns 1 if the hero did something. */
 int hero_attack(struct World *w, int hand, int button, int target);
 
+int hero_agility(const struct World *w);                  /* with what the load adds or takes */
+/* Clock ticks between the hero's turns: how fast they walk, recover from a blow and cast. */
+int hero_delay(const struct World *w);
 int hero_armour(const struct World *w);
 void hero_hurt(struct World *w, int damage, int poison, int kind);
 void hero_tire(struct World *w, int by);

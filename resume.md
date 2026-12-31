@@ -32,13 +32,14 @@ switch that puts the original's behaviour back.
 6. MT-32 music is offered if the player supplies the ROMs.
 7. Old saves must keep loading (ours, and in the end the original's).
 8. Say plainly what does not work yet.
+9. **Everything moves at the original's speed, by the stats.** No running for players; only `TEST_BUILD` has it.
 
 ## Where things stand
 Done: data readers, drawing, walking, doors, levers, plates, items, containers, worn gear, magic,
 the character panel, map, saves, Modern/Classic switch, monsters and fighting.
 
-**Git state:** monsters, combat and these documents were approved, committed (`b02fbed`) and pushed on
-2026-12-31. The Windows desktop and the laptop have that build; it has not been started on either yet.
+**Git state:** everything up to smooth enemies and the original's speeds is committed and pushed. The Windows
+desktop and the laptop got that build on 2026-12-31; nobody has said yet how it runs there.
 
 The mockup (link in `work/local-notes.md`) has seven real frames. The owner asked for the roll text in
 Modern too; it is in.
@@ -53,6 +54,9 @@ What the combat visuals are:
   to hit the closest, autosave every two minutes when safe.
 - Both modes: keys 1 to 3 right hand, 4 to 6 left hand; the death box loads the newest save.
 
+Since then: enemies glide between their moves in Modern with halfway walking pictures (mockup approved), the hero's
+speed comes from the original's formula, spell bolts fly at the original's speed (they were half), and Shift to run is gone.
+
 ## Next steps, in order
 1. Try on screen what has only been tested as rules or not at all: bows, throwing, attack spells and
    wands on monsters, monsters that cast, a kill and its loot, dying in Classic. The Windows
@@ -64,8 +68,9 @@ What the combat visuals are:
 4. Loading the original's saves, sound and music, intro, ending, then MT-32. See `docs/plan.md`.
 
 ## Known gaps
-- Powers of enchanted worn gear (amulets, Boots of Speed and so on, effects 128 and up) do nothing
-  apart from their armour value.
+- The panel shows agility without what the load adds or takes; the original shows it with. The rules do use it.
+- Powers of enchanted worn gear (amulets and so on, effects 128 and up) do nothing apart from their armour
+  value and the speed that footwear and the Shield of Swiftness give.
 - WarMonger does not grow further after it appears.
 - Gaze attacks (creature flag 0x800) are missing.
 - Starting with skill 1 in blades is a guess; character creation will settle it.

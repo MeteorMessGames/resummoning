@@ -10,6 +10,7 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
 | `src/world.c` | rules: items, gates, plates, scripts, saves; `world_tick` is one step of the clock |
 | `src/magic.c` | rules: spells, bolts, runes, potions |
 | `src/monsters.c` | rules: creatures, fighting, armour, experience, missiles |
+| `src/tween.c` | halfway pictures for walking creatures, made from the player's art at run time (Modern) |
 | `src/rules.h` | what the three rules files share |
 | `src/hud.c` | the original's stone panel, drawn into 320x200 pixels |
 | `src/ui.c`, `src/font.h` | sharp text and boxes for Modern |
@@ -28,7 +29,10 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
 - `World.hx, hy` is the hero's exact place in the original's units; `stand` in `main.c` keeps it
   current. See Places in `original-rules.md`.
 - Build for Windows too before calling a change done: its headers reserve names such as `near` and `far`.
-- Classic moves in ticks; Modern moves smoothly with the same rules clock underneath.
+- Classic moves in ticks; Modern moves smoothly with the same rules clock underneath. In `main.c`, `drawn` and `pose`
+  give a creature's place and picture between its turns; the rules and hits use the real place.
+- `world_tick` is two of the original's clock ticks. `hero_turn` runs every `hero_delay` clock ticks.
+- `cmake -S . -B build-test -DTEST_BUILD=ON` makes a build where Shift runs. Never give that one to players.
 - Text and tables held inside `CODE.1` and `CODE.2` are read from the player's copy, not typed in.
 
 ## Looking things up in the original

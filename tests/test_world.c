@@ -173,6 +173,44 @@ static void test_magic(Game *g)
     world_close(&w);
 }
 
+/* How fast the hero is. The original's own saves hold 2 for agility 15 or more, boots and a light load. */
+static void test_speed(Game *g)
+{
+    CHECK(world_open(&w, g) == 0);
+    for (int i = 0; i < PACK_MAX; i++) w.pack[i] = -1;
+    Magic *m = &w.magic;
+    m->attribute[STRENGTH] = 16; m->attribute[AGILITY] = 16; m->attribute[ENDURANCE] = 15;
+    CHECK(hero_delay(&w) == 4 && hero_agility(&w) == 17); /* barefoot, with nothing to carry */
+    w.pack[SLOT_FEET] = (int16_t)rules_new_item(&w, 35); CHECK(hero_delay(&w) == 3); /* sandals */
+    w.pack[SLOT_FEET] = (int16_t)rules_new_item(&w, 36); CHECK(hero_delay(&w) == 2); /* leather boots */
+    m->timer[T_SWIFT] = 1; CHECK(hero_delay(&w) == 1);
+    m->timer[T_RAGE] = 1; CHECK(hero_delay(&w) == 1);
+    m->timer[T_SWIFT] = m->timer[T_RAGE] = 0;
+    m->attribute[AGILITY] = 12; CHECK(hero_delay(&w) == 3);
+    m->attribute[AGILITY] = 6; CHECK(hero_delay(&w) == 6); /* 7 with the light load */
+    m->attribute[AGILITY] = 12;
+    m->attribute[ENDURANCE] = 7; CHECK(hero_delay(&w) == 5);
+    m->attribute[ENDURANCE] = 15;
+    /* too much to carry */
+    int load = pack_weight(&w), n = 0;
+    while (load < 170 && n < SHELF_MAX) { w.pack[n] = (int16_t)rules_new_item(&w, 26); load = pack_weight(&w); n++; }
+    int over = (load - 160) / 20 + 1, agility = 12 - over;
+    CHECK(load >= 160 && hero_agility(&w) == agility);
+    CHECK(hero_delay(&w) == 5 - 2 + over + 1 + (agility < 10 ? 10 - agility : 0));
+    /* Attacks recover on the hero's turns: 6 turns of 2 clock ticks are 6 ticks here, of 4 are 12. */
+    for (int i = 0; i < PACK_MAX; i++) w.pack[i] = -1;
+    for (int d = 2; d <= 4; d += 2) {
+        m->attribute[AGILITY] = 16;
+        w.pack[SLOT_FEET] = (int16_t)(d == 2 ? rules_new_item(&w, 36) : -1);
+        w.fight.cool[0] = 6;
+        w.turn = 0;
+        int ticks = 0;
+        while (w.fight.cool[0] && ticks < 99) { world_tick(&w); ticks++; }
+        CHECK(ticks == 3 * d);
+    }
+    world_close(&w);
+}
+
 /* Creatures and fighting, on level 1 with the mercenary at (7,9). */
 static void test_fight(Game *g)
 {
@@ -395,7 +433,7 @@ int main(int argc, char **argv)
     remove(path);
     world_close(&w);
     game_close(&g);
-    if (!game_open(&g, argv[1])) { test_magic(&g); test_fight(&g); game_close(&g); }
+    if (!game_open(&g, argv[1])) { test_magic(&g); test_speed(&g); test_fight(&g); game_close(&g); }
     printf("%s\n", bad ? "FAILED" : "all rules ok");
     return bad != 0;
 }

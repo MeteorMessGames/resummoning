@@ -11,7 +11,14 @@ corner at screen (y - x + 16, (x + y) / 2). The hero in the middle of a square i
 ## Time
 - The rules clock (`world_tick`) runs 9 times a second. A "beat" is 109 clock ticks of the original,
   about six seconds. The original only notices death on a beat; Modern notices at once.
-- Walking is 8 pixels a step. Swiftness doubles it.
+- The original's clock is the PC's own, 18.2 ticks a second. Everything that moves has a delay in those ticks:
+  creatures NPC byte 11, spell bolts and thrown things 1, and the hero as follows (`hero_delay`, CODE.2 1f74:19bd):
+  5; -1 with agility 15 or more, or + (10 - agility) under 10; -1 sandals, -2 boots, -2 Shield of Swiftness;
+  -1 Swiftness; -1 battle rage; + (10 - endurance) / 2 + 1 with endurance under 10; never less than 1.
+- Load: under strength in half kilograms gives agility +1. From strength * 5 kg up, n = 1 more for each further 10 kg:
+  agility - n and delay + n + 1.
+- The hero walks 8 pixels each turn. Attack recovery, casting and poison also go by the hero's turns.
+- Checked: two of the original's saves hold 5, -2, -1 (delay 2), and filmed in DOSBox both take a step every 0.11 s.
 - Classic gives back spell points at the original's pace, a quarter of Modern's.
 
 ## Creatures
@@ -29,7 +36,7 @@ plus endurance - 10 when endurance is under 10, +1 enchanted weapons, +4 rage, +
 Damage is the weapon's dice (2d2 bare hands), + skill, doubled from behind, half again in a rage,
 a quarter more with the weapon class the creature is weak to, + strength - 10, less its armour.
 
-- Recovery after a swing is 3 * (n + 3) rules ticks (9 a second), n from OBJECTS byte 8 (high half first attack,
+- Recovery after a swing is 3 * (n + 3) of the hero's turns, n from OBJECTS byte 8 (high half first attack,
   low half second). Bare hands 6, throwing 15. Two-handed weapons tie up both hands.
 - Swinging tires the hero by the weapon's weight / 8.
 - Attack actions in OBJECTS bytes 4 and 5: 9 and 10 use the item up; 11 to 20 work its effect for a charge;

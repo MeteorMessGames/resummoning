@@ -368,6 +368,8 @@ static void run_script(World *w, int n)
 void world_tick(World *w)
 {
     magic_tick(w);
+    int delay = hero_delay(w), was = w->no;
+    for (w->turn += 2; w->turn >= delay && w->no == was; w->turn -= delay) hero_turn(w);
     monsters_tick(w);
     Level *lv = world_level(w);
     for (int i = 0; i < lv->gate_count; i++) {

@@ -30,6 +30,7 @@ typedef struct World {
     int hx, hy;                  /* the hero's exact place, as in Creature */
     Magic magic;
     Fight fight;
+    int turn;                    /* clock ticks saved up for the hero's next turn */
     int moved;                   /* the rules moved the hero: 1 same level, 2 new level */
     int dirty;                   /* walls or gates changed: light the level again */
     char say[512];               /* message for the player; empty when read */
@@ -40,7 +41,8 @@ void world_close(World *w);
 Level *world_level(World *w);
 void world_go(World *w, int level, int row, int col);
 void world_enter(World *w, int row, int col);   /* the hero stepped onto a square */
-void world_tick(World *w);                      /* 1/9 second: gates slide */
+enum { CLOCK_RATE = 182 };                      /* the original's clock: ticks in ten seconds */
+void world_tick(World *w);                      /* two clock ticks: gates slide */
 
 int world_blocked(const World *w, int row, int col); /* does a magic wall stand here? */
 

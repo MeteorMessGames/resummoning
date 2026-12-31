@@ -1,4 +1,5 @@
 #include "game.h"
+#include "tween.h"
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,8 +74,8 @@ const char *game_open(Game *g, const char *folder)
     g->npcs = slurp(folder, "NPC", &n);
     g->npc_count = g->npcs && n >= 18 ? word(g->npcs, 0) : 0;
     if (g->npc_count < 1 || g->npc_count > 256 || n < 2 + 16 * (size_t)g->npc_count) { game_close(g); return "NPC is missing or damaged."; }
-    g->cache = calloc(g->res.count, sizeof *g->cache);
-    g->cached = calloc(g->res.count, 1);
+    g->cache = calloc((size_t)g->res.count * 2, sizeof *g->cache);
+    g->cached = calloc((size_t)g->res.count * 2, 1);
     if (!g->cache || !g->cached) { game_close(g); return "Out of memory."; }
     return NULL;
 }
@@ -82,7 +83,7 @@ const char *game_open(Game *g, const char *folder)
 void game_close(Game *g)
 {
     if (g->cache)
-        for (uint32_t i = 0; i < g->res.count; i++) image_free(&g->cache[i]);
+        for (uint32_t i = 0; i < g->res.count * 2; i++) image_free(&g->cache[i]);
     free(g->cache);
     free(g->cached);
     free(g->init);
@@ -96,10 +97,15 @@ void game_close(Game *g)
 
 const Image *game_image(Game *g, int id)
 {
-    if (id < 0 || (uint32_t)id >= g->res.count) return NULL;
+    int count = (int)g->res.count;
+    if (id < 0 || id >= count * 2) return NULL;
     if (!g->cached[id]) {
         g->cached[id] = 1;
-        image_load(&g->res, (uint32_t)id, &g->cache[id]);
+        if (id < count) image_load(&g->res, (uint32_t)id, &g->cache[id]);
+        else {
+            const Image *from = game_image(g, id - count);
+            if (from) tween_make(from, g->palette, &g->cache[id]);
+        }
     }
     return g->cache[id].pixels ? &g->cache[id] : NULL;
 }

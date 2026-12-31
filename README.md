@@ -13,7 +13,8 @@ ending yet. Until there is character creation you are a beginning sorcerer. The 
 Otto gives lies on the floor for now. Enchanted worn gear only counts as armour.
 
 ## Controls
-- Move: WASD, arrow keys or numpad, or click (or hold) on the floor. Hold Shift to run.
+- Move: WASD, arrow keys or numpad, or click (or hold) on the floor. How fast you go depends on your
+  agility, load, tiredness and footwear, as in the original.
 - Use or pick up: click it, or E for the nearest thing. Hold Alt to label everything in view.
 - Character panel: `-` raises it, `+` lowers it, with Shift all the way; I or a click
   on the portrait does both. Its top edge can be dragged.

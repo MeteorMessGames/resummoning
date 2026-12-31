@@ -18,12 +18,17 @@
 
 enum { MAX_ZOOM = 16 };
 
-/* The original moves the hero 8 pixels per tick, along whichever screen axis is
- * longer, on a clock of 18.2 / 2 ticks a second. */
-#define TICK_RATE 9.1
+/* The original moves the hero 8 pixels each turn, along whichever screen axis is longer.
+ * Turns come every hero_delay ticks of its clock; the rules here run on every second tick. */
+#define TICK_RATE (CLOCK_RATE / 20.0)
 #define STEP_PIXELS 8.0
-#define RUN_FACTOR 1.75   /* our addition, with Shift */
+#ifdef TEST_BUILD
+#define RUN_FACTOR 1.75   /* Shift to run: for testing only, players move at the original's speed */
+#endif
 #define BODY 0.19         /* half the hero's footprint, in squares */
+
+/* Modern: a creature on its way between two places its turns put it. left and len are rules ticks. */
+typedef struct { int16_t x, y, from_x, from_y; float left, len; uint8_t frame, from_frame; } Glide;
 
 typedef struct {
     Game game;
@@ -41,7 +46,7 @@ typedef struct {
     int zoom, map_open, full;
     int hud_lines;                        /* world pixels hidden by the panel at rest (Modern) */
     int view_w, view_h, view_x, view_y;   /* world pixels shown, and where on the window */
-    int classic, can_run;                 /* settings */
+    int classic;                          /* setting */
     double beat, gate_beat;               /* time left over from the last tick */
     int want, want_row, want_col;         /* what to use on arrival, a USE_ value */
     Hud hud;
@@ -61,6 +66,8 @@ typedef struct {
     int target, target_button;            /* creature being fought (Modern), or -1, and which attack */
     double chase;                         /* seconds until the route to it is found again */
     double since_save;
+    Glide glide[CREATURES_MAX];
+    int glide_level;                      /* the level they were last worked out for */
     int slant;                            /* last direction made with two keys, or -1 */
     Uint32 slant_at;
     int trace;                            /* testing: print position, facing and view each frame */
@@ -88,13 +95,11 @@ static void load_settings(App *a)
 {
     char path[1200], line[80];
     int v;
-    a->can_run = 1;
     config_file(path, sizeof path, "settings.txt");
     FILE *f = fopen(path, "r");
     if (!f) return;
     while (fgets(line, sizeof line, f)) {
         if (sscanf(line, "classic=%d", &v) == 1) a->classic = v != 0;
-        else if (sscanf(line, "run=%d", &v) == 1) a->can_run = v != 0;
         else if (sscanf(line, "fullscreen=%d", &v) == 1) a->full = v != 0;
     }
     fclose(f);
@@ -107,7 +112,7 @@ static void save_settings(const App *a)
     config_file(path, sizeof path, "settings.txt");
     FILE *f = fopen(path, "w");
     if (!f) return;
-    fprintf(f, "classic=%d\nrun=%d\nfullscreen=%d\n", a->classic, a->can_run, a->full);
+    fprintf(f, "classic=%d\nfullscreen=%d\n", a->classic, a->full);
     fclose(f);
 }
 
@@ -678,8 +683,15 @@ static void step_hero(App *a, double pixels)
     }
 }
 
-/* The Swiftness spell. */
-static double swift(const App *a) { return a->world.magic.timer[T_SWIFT] ? 2 : 1; }
+/* The hero's turns in a second: agility, load, tiredness, boots and spells decide. */
+static double turn_rate(const App *a)
+{
+    double n = CLOCK_RATE / 10.0 / hero_delay(&a->world);
+#ifdef TEST_BUILD
+    if (!a->classic && (SDL_GetModState() & KMOD_SHIFT)) n *= RUN_FACTOR;
+#endif
+    return n;
+}
 
 /* Keeps the hero away from the edges of the view, as the original did. */
 static void follow(App *a, double wx, double wy)
@@ -696,7 +708,7 @@ static void classic_tick(App *a)
 {
     double x = (a->col - a->row) * 32, y = (a->col + a->row) * 16;
     int level = a->world.no;
-    step_hero(a, STEP_PIXELS * swift(a));
+    step_hero(a, STEP_PIXELS);
     double nx = (a->col - a->row) * 32, ny = (a->col + a->row) * 16;
     if (level != a->world.no || fabs(nx - x) > 16 || fabs(ny - y) > 16) return;
     double left = nx - (a->cam_x - 160), top = ny - (a->cam_y - 64);
@@ -715,6 +727,59 @@ static int in_danger(const App *a)
     return 0;
 }
 
+/* Where a creature is drawn. Classic moves it a turn at a time, as the original does; Modern spreads
+ * each move over the time to the next turn. Only the picture lags: the rules use the real place. */
+static Creature drawn(const App *a, int i)
+{
+    Creature c = a->world.fight.c[i];
+    const Glide *g = &a->glide[i];
+    if (a->classic || a->glide_level != a->world.no || g->left <= 0 || g->x != c.x || g->y != c.y) return c;
+    float back = g->left / g->len;
+    c.x = (int16_t)(c.x + lroundf((float)(g->from_x - c.x) * back));
+    c.y = (int16_t)(c.y + lroundf((float)(g->from_y - c.y) * back));
+    return c;
+}
+
+/* The picture for it. Modern shows a halfway step for the first half of each move, so legs move about as
+ * often as the hero's, and puts the feet down when it stops. */
+static int pose(App *a, int i, int *frame)
+{
+    const Creature *c = &a->world.fight.c[i];
+    const Glide *g = &a->glide[i];
+    int kind = creature_info(&a->world, c->id)[8], art = a->game.art_npc + creature_info(&a->world, c->id)[7];
+    *frame = c->frame;
+    if (kind == 100) kind = 16; /* stands until provoked */
+    if (a->classic || a->glide_level != a->world.no || kind < 8 || kind >= 100 || c->hp <= 0) return art;
+    int now = c->frame >> 2, was = g->from_frame >> 2, dir = c->frame & 3, strides = kind == 16 ? 2 : 1;
+    if (g->left < -1 && kind > 8 && now <= strides) *frame = dir; /* of 8 pictures the stride is also the attack */
+    if (g->left * 2 <= g->len || (g->from_frame & 3) != dir || !now == !was || now + was > strides) return art;
+    int half = game_tween(&a->game, art);
+    if (!game_image(&a->game, half)) return art;
+    *frame = dir + 4 * (now + was - 1);
+    return half;
+}
+
+/* After the rules have run: ticks have passed, the last turn `since` ticks ago. */
+static void glide(App *a, float ticks, float since)
+{
+    const World *w = &a->world;
+    int fresh = a->glide_level != w->no;
+    a->glide_level = w->no;
+    for (int i = 0; i < w->fight.count; i++) {
+        const Creature *c = &w->fight.c[i];
+        Glide *g = &a->glide[i];
+        if (c->level != w->no) continue;
+        int moved = abs(c->x - g->x) + abs(c->y - g->y);
+        if (fresh || moved > 16) *g = (Glide){ c->x, c->y, c->x, c->y, 0, 1, 0, c->frame }; /* a new level, or sent elsewhere */
+        else if (moved) {
+            int delay = creature_info(w, c->id)[11], wait = c->wait < delay ? c->wait : delay;
+            float len = (float)(wait > 2 ? (wait + 1) / 2 : 1); /* the clock takes 2 off each tick */
+            *g = (Glide){ c->x, c->y, g->x, g->y, len - since, len, 0, g->frame };
+        } else g->left -= ticks;
+        g->frame = c->frame;
+    }
+}
+
 static void update(App *a, double dt)
 {
     Hero *h = &a->hero;
@@ -726,16 +791,17 @@ static void update(App *a, double dt)
     fight_on(a, dt);
     a->world.facing = h->facing;
     a->idle += dt;
-    a->beat += dt * TICK_RATE;
+    a->beat += dt * turn_rate(a);
     if (a->classic) {
         for (; a->beat >= 1; a->beat -= 1) classic_tick(a);
-        if (a->idle * TICK_RATE > 8) h->step = 1;
+        if (a->idle * turn_rate(a) > 8) h->step = 1;
     } else {
         a->beat = 0;
-        step_hero(a, STEP_PIXELS * TICK_RATE * dt * (a->can_run && (SDL_GetModState() & KMOD_SHIFT) ? RUN_FACTOR : 1) * swift(a));
+        step_hero(a, STEP_PIXELS * turn_rate(a) * dt);
         if (a->idle > 0.12) h->step = 1;
     }
     for (a->gate_beat += dt * TICK_RATE; a->gate_beat >= 1; a->gate_beat -= 1) { world_tick(&a->world); if (a->world.moved || a->world.fight.dead) break; }
+    if (!a->classic) glide(a, (float)(dt * TICK_RATE), (float)fmin(a->gate_beat, 1));
     settle(a);
     a->since_save += dt;
     if (!a->classic && a->since_save > 120 && a->world.magic.health * 2 > a->world.magic.health_max && !in_danger(a)) {
@@ -854,9 +920,9 @@ static int pick_creature(App *a)
     camera(a, &cx, &cy);
     double x = (double)(a->mx - a->view_x) / a->zoom + cx, y = (double)(a->my - a->view_y) / a->zoom + cy;
     for (int i = 0; i < a->world.fight.count; i++) {
-        const Creature *c = &a->world.fight.c[i];
-        if (!monsters_seen(&a->world, c) || c->hp <= 0) continue;
-        int sx = c->y - c->x + 16, sy = (c->x + c->y) / 2;
+        if (!monsters_seen(&a->world, &a->world.fight.c[i]) || a->world.fight.c[i].hp <= 0) continue;
+        const Creature c = drawn(a, i);
+        int sx = c.y - c.x + 16, sy = (c.x + c.y) / 2;
         if (x < sx + 5 || x >= sx + 27 || y < sy || y >= sy + 34 || sy < low) continue;
         low = sy;
         best = i;
@@ -1196,7 +1262,7 @@ static void cast(App *a, int cls)
 
 /* ---- Menu ---- */
 
-enum { M_RESUME, M_SAVE, M_LOAD, M_MODE, M_RUN, M_FULL, M_NEW, M_QUIT, M_COUNT };
+enum { M_RESUME, M_SAVE, M_LOAD, M_MODE, M_FULL, M_NEW, M_QUIT, M_COUNT };
 
 static SDL_FRect menu_rect(App *a, int i) /* -1: the whole menu */
 {
@@ -1237,7 +1303,6 @@ static void menu_do(App *a, int i)
     case M_SAVE: a->menu_open = 0; quick_save(a); break;
     case M_LOAD: a->menu_open = 0; quick_load(a); break;
     case M_MODE: set_classic(a, !a->classic); break;
-    case M_RUN: a->can_run = !a->can_run; save_settings(a); break;
     case M_FULL: set_full(a); break;
     case M_NEW:
         a->menu_open = 0;
@@ -1256,7 +1321,6 @@ static void draw_menu(App *a)
     ui_box(u, box, panel, edge);
     ui_text(u, box.x + (box.w - ui_width(u, "Resummoning", 28)) / 2, box.y + 16 * k, 28, gold, "Resummoning");
     const char *name[M_COUNT] = { "Resume", "Save (F5)", "Load (F9)", a->classic ? "Mode: Classic" : "Mode: Modern",
-        a->classic ? "Shift to run: not in Classic" : a->can_run ? "Shift to run: on" : "Shift to run: off",
         a->full ? "Fullscreen: on" : "Fullscreen: off", "New game", "Save and quit" };
     for (int i = 0; i < M_COUNT; i++) {
         SDL_FRect q = menu_rect(a, i);
@@ -1405,9 +1469,11 @@ static int gather(App *a, Actor *to, int max)
             const Creature *c = &w->fight.c[i];
             int r, k;
             if (!c->live || c->level != w->no || (c->hp <= 0) == pass) continue;
-            creature_square(c, &r, &k);
+            const Creature at = drawn(a, i);
+            creature_square(&at, &r, &k);
             if (r < 0 || k < 0 || r >= lv->h || k >= lv->w || !lv->seen[r][k]) continue;
-            to[n++] = (Actor){ c->y - c->x + 16, (c->x + c->y) / 2, a->game.art_npc + creature_info(w, c->id)[7], c->frame, r, k };
+            int frame, art = pose(a, i, &frame);
+            to[n++] = (Actor){ at.y - at.x + 16, (at.x + at.y) / 2, art, frame, r, k };
         }
     return n;
 }
@@ -1435,8 +1501,8 @@ static void draw_fight(App *a, int cx, int cy)
         if (im) draw_image(&a->scr, &a->game, m->art, im->frames >= 8 ? m->frame : 0, m->y - m->x + 16 - im->w / 2 - cx, (m->x + m->y) / 2 + 2 - im->h / 2 - cy);
     }
     for (int i = 0; i < w->fight.count; i++) {
-        const Creature *c = &w->fight.c[i];
-        if (c->shown_for && monsters_seen(w, c)) hit_star(a, c->y - c->x + 16 - cx, (c->x + c->y) / 2 - cy, c->shown, i == over || (over < 0 && i == a->target) ? tag : 13);
+        const Creature *c = &w->fight.c[i], at = c->shown_for ? drawn(a, i) : *c;
+        if (c->shown_for && monsters_seen(w, c)) hit_star(a, at.y - at.x + 16 - cx, (at.x + at.y) / 2 - cy, c->shown, i == over || (over < 0 && i == a->target) ? tag : 13);
     }
     if (w->fight.shown_for) hit_star(a, square_x(a->hero.row, a->hero.col) + a->hero.dx - cx, square_y(a->hero.row, a->hero.col) + a->hero.dy - cy, w->fight.shown, 13);
 }
@@ -1453,7 +1519,8 @@ static void draw_names(App *a)
         if (!monsters_seen(&a->world, c) || c->hp <= 0) continue;
         int person = creature_person(&a->world, c), chosen = i == a->target || i == over;
         if (!chosen && (person || c->hp >= c->hp_max)) continue;
-        float x = (float)(c->y - c->x + 32 - cx) * z + a->view_x, y = (float)((c->x + c->y) / 2 - cy - 3) * z + a->view_y;
+        const Creature at = drawn(a, i);
+        float x = (float)(at.y - at.x + 32 - cx) * z + a->view_x, y = (float)((at.x + at.y) / 2 - cy - 3) * z + a->view_y;
         if (!person) {
             SDL_FRect b = { x - 11 * z, y, 22 * z, 2 * z };
             SDL_SetRenderDrawColor(a->ren, 12, 8, 10, 255);
@@ -1721,7 +1788,6 @@ int main(int argc, char **argv)
     }
     if (!shot) save_folder(folder);
     a.keep = !shot && at[0] < 0;
-    a.can_run = 1;
     if (!shot) load_settings(&a);
     if (force_classic) a.classic = 1;
     if (a.full) SDL_SetWindowFullscreen(a.win, SDL_WINDOW_FULLSCREEN_DESKTOP);

@@ -403,7 +403,7 @@ void magic_cast(World *w, int cls)
 }
 
 /* CODE.2 0048:bc80: an empty gem between signs, unless the fingers can go straight on. */
-static void casting(World *w)
+void magic_turn(World *w)
 {
     Magic *m = &w->magic;
     uint8_t s[SPELL_LEN];
@@ -503,8 +503,8 @@ void magic_tick(World *w)
 {
     Magic *m = &w->magic;
     if (--m->clock <= 0) { m->clock = BEAT; beat(w); }
-    casting(w);
-    for (int i = 0; i < BOLTS_MAX; i++) if (m->bolt[i].live) fly(w, &m->bolt[i]);
+    for (int k = 0; k < 2; k++) /* CODE.2 0048:d67c: every one of the original's clock ticks */
+        for (int i = 0; i < BOLTS_MAX; i++) if (m->bolt[i].live) fly(w, &m->bolt[i]);
     for (int i = 0; i < BLOCKS_MAX; i++) {
         Block *b = &m->block[i];
         if (!b->live || b->left > 0) continue;

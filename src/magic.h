@@ -48,6 +48,7 @@ int magic_memorise(struct World *w, const uint8_t *signs, int n);
 void magic_cast(struct World *w, int cls);
 void magic_cycle(struct World *w, int cls);
 void magic_tick(struct World *w);                /* 1/9 second */
+void magic_turn(struct World *w);                /* the hero's turn: the next hand sign */
 
 int item_page(const struct World *w, int item);  /* parchment page, or 0 */
 void magic_read(struct World *w, int item);

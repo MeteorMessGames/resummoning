@@ -20,7 +20,7 @@ typedef struct {
     int object_count, object_text; /* TEXT number of the first name */
     uint8_t *npcs;              /* NPC: 2-byte count, then 16 bytes for each kind */
     int npc_count;
-    Image *cache;               /* one per RESOURCE entry, loaded on demand */
+    Image *cache;               /* one per RESOURCE entry, loaded on demand; then one more each for game_tween */
     uint8_t *cached;
 } Game;
 
@@ -28,6 +28,8 @@ typedef struct {
 const char *game_open(Game *g, const char *folder);
 void game_close(Game *g);
 const Image *game_image(Game *g, int id);
+/* The picture number of a creature's halfway steps, made from its art when first drawn (see tween.h). */
+static inline int game_tween(const Game *g, int id) { return (int)g->res.count + id; }
 
 typedef struct { int w, h; uint8_t *px; } Screen;
 

@@ -264,6 +264,35 @@ int hero_rest(World *w, int by)
     return by;
 }
 
+/* CODE.2 1f74:7708: next to nothing carried helps, and each 10 kg too much hurts. Weights are half kilograms. */
+static int overload(const World *w)
+{
+    int load = pack_weight(w), most = w->magic.attribute[STRENGTH] * 10;
+    return load >= most ? (load - most) / 20 + 1 : 0;
+}
+
+int hero_agility(const World *w)
+{
+    int over = overload(w), light = pack_weight(w) < w->magic.attribute[STRENGTH];
+    return w->magic.attribute[AGILITY] - over + (!over && light);
+}
+
+/* CODE.2 1f74:19bd and 1f74:7708. Sandals and boots help, by their effect numbers (1f74:1d06). */
+int hero_delay(const World *w)
+{
+    const Magic *m = &w->magic;
+    int n = 5, over = overload(w), agility = hero_agility(w), endurance = m->attribute[ENDURANCE];
+    n += agility >= 15 ? -1 : agility < 10 ? 10 - agility : 0;
+    if (over) n += over + 1;
+    if (endurance < 10) n += ((10 - endurance) >> 1) + 1;
+    for (int s = SLOT_HEAD; s <= SLOT_LEFT; s++) {
+        int fx = w->pack[s] >= 0 ? info(w, w->pack[s])[OB_ICON + 2] : 0;
+        n -= fx == 137 ? 1 : fx == 138 || fx == 139 || fx == 207 ? 2 : 0;
+    }
+    n -= (m->timer[T_SWIFT] != 0) + (m->timer[T_RAGE] != 0);
+    return n < 1 ? 1 : n;
+}
+
 /* CODE.2 1f74:34cc: armour gives less as it wears, but never less than half. */
 int hero_armour(const World *w)
 {
@@ -460,7 +489,7 @@ static void strike_hero(World *w, Creature *c)
 {
     const uint8_t *r = creature_info(w, c->id);
     const Magic *m = &w->magic;
-    int fair = 1 + roll(w, 20), sum = (r[N_AGILITY] - m->attribute[AGILITY]) / 2 + r[N_ATTACK] + fair;
+    int fair = 1 + roll(w, 20), sum = (r[N_AGILITY] - hero_agility(w)) / 2 + r[N_ATTACK] + fair;
     int behind = (((w->facing + 1) & 7) >> 1) == c->dir;
     if (m->timer[T_RAGE]) sum += 4;
     if (m->timer[T_INVISIBLE]) sum -= 4;
@@ -690,7 +719,7 @@ static void strike(World *w, int slot, int which, int target)
     if (creature_person(w, c) && c->id != REFLECTION) { rules_text(w, TEXT_VIOLENT, NULL); return; }
     const uint8_t *r = creature_info(w, c->id);
     int behind = (((w->facing + 1) & 7) >> 1) == c->dir;
-    int sum = (m->attribute[AGILITY] - r[N_AGILITY]) / 2 + 1 + roll(w, 20) + (m->attribute[ACCURACY] - 12) / 2;
+    int sum = (hero_agility(w) - r[N_AGILITY]) / 2 + 1 + roll(w, 20) + (m->attribute[ACCURACY] - 12) / 2;
     if (m->attribute[ENDURANCE] < 10) sum += m->attribute[ENDURANCE] - 10;
     if (k >= 0) sum += f->skill[k] - 1;
     if (m->timer[T_WEAPONS]) sum += 1;
@@ -824,14 +853,21 @@ void monsters_beat(World *w)
     if (f->strain) f->strain--;
 }
 
+/* CODE.2 0048:bde2 */
+void hero_turn(World *w)
+{
+    Fight *f = &w->fight;
+    for (int h = 0; h < 2; h++) if (f->cool[h]) f->cool[h]--;
+    if (f->swing_for) f->swing_for--;
+    if (f->poisoned && !roll(w, 40)) hero_hurt(w, 1 + roll(w, 2), 0, HIT_WEAPON);
+    magic_turn(w);
+}
+
 void monsters_tick(World *w)
 {
     Fight *f = &w->fight;
-    int quick = w->magic.timer[T_SWIFT] ? 2 : 1, level = w->no;
-    for (int h = 0; h < 2; h++) f->cool[h] = (uint8_t)(f->cool[h] > quick ? f->cool[h] - quick : 0);
-    if (f->swing_for) f->swing_for--;
+    int level = w->no;
     if (f->shown_for) f->shown_for--;
-    if (f->poisoned && !roll(w, 40)) hero_hurt(w, 1 + roll(w, 2), 0, HIT_WEAPON);
     for (int i = 0; i < f->count && w->no == level; i++) {
         Creature *c = &f->c[i];
         if (!here(w, c)) continue;
