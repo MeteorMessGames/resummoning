@@ -5,6 +5,7 @@
 #include "game.h"
 #include "magic.h"
 #include "monsters.h"
+#include "talk.h"
 
 enum { LEVELS_MAX = 64, ITEMS_MAX = 6000, PACK_MAX = 48, HERO_WEIGHT = 100 };
 
@@ -30,6 +31,8 @@ typedef struct World {
     int hx, hy;                  /* the hero's exact place, as in Creature */
     Magic magic;
     Fight fight;
+    Story story;
+    Talk talk;                   /* not saved */
     int turn;                    /* clock ticks saved up for the hero's next turn */
     int moved;                   /* the rules moved the hero: 1 same level, 2 new level */
     int dirty;                   /* walls or gates changed: light the level again */

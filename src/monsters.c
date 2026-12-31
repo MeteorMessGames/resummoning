@@ -11,11 +11,13 @@ enum { TEXT_WEAPON_CLASS = 0x2E, TEXT_TOO_CLOSE = 0x28, TEXT_ABSORBED = 0x3A, TE
 
 /* NPC record: see docs/formats.md. */
 enum { N_NAMED, N_HP = 2, N_HP_DICE, N_ARMOUR, N_ATTACK, N_FACING, N_ART, N_FRAMES, N_DAMAGE, N_AGILITY, N_DELAY, N_SPELL, N_WEAK, N_FLAGS };
-enum { F_PEACEFUL = 4, F_CORPSE = 0x10, F_VENOM = 0x40, F_BUMPS = 0x80, F_HOSTILE = 0x100, F_FLIES = 0x200, F_IMMUNE = 0x400,
+enum { F_PEACEFUL = 4, F_TALKS = 8, F_CORPSE = 0x10, F_VENOM = 0x40, F_BUMPS = 0x80, F_HOSTILE = 0x100, F_FLIES = 0x200, F_IMMUNE = 0x400,
        F_FOREVER = 0x1000, F_FIREPROOF = 0x2000, F_GROUNDED = 0x4000, F_NO_POISON = 0x8000 };
 enum { LEADER = 35, LEADERS_GUARD = 43, STAFF_INCARNATE = 49, REFLECTION = 121 };
 enum { SERPENT_STAFF = 138, SILVER_SWORD = 191, RUSTED = 99, WARMONGER = 100, ABSORBER = 120, POISON_FLASK = 130, POISON_ARROW = 151, PLAIN_ARROW = 153,
        BROKEN_GLASS = 12, FOREVER = 30000, SPECIAL = 114, SPECIAL_END = 123 };
+enum { DECANTER = 144, BALTHAZAR = 46, RUSTED_SPEAKS = 69, WARMONGER_SPEAKS = 70 };
+enum { DECANTER_BROKEN = 18, SWORD_POWER = 27 }; /* conversation variables */
 enum { K_ARROW = 7, K_FLASK = 8, K_BLADE = 9 };
 
 static const int8_t way[4][2] = { { -1, 0 }, { 0, 1 }, { 1, 0 }, { 0, -1 } };
@@ -38,7 +40,14 @@ const uint8_t *creature_info(const World *w, int id) { return w->game->npcs + 2 
 
 static int flags_of(const World *w, int id) { const uint8_t *r = creature_info(w, id); return r[N_FLAGS] | r[N_FLAGS + 1] << 8; }
 int creature_flags(const World *w, const Creature *c) { return flags_of(w, c->id); }
-int creature_person(const World *w, const Creature *c) { return creature_info(w, c->id)[N_FRAMES] >= 100; }
+int creature_person(const World *w, const Creature *c)
+{
+    return creature_info(w, c->id)[N_FRAMES] >= 100 && !((c->id == LEADER || c->id == LEADERS_GUARD) && (c->flags & C_HOSTILE));
+}
+int creature_talks(const World *w, const Creature *c)
+{
+    return c->live && c->hp > 0 && (creature_flags(w, c) & F_TALKS) && !(c->id < STORY_KINDS && (w->story.npc[c->id] & NPC_SILENT));
+}
 
 void creature_name(const World *w, const Creature *c, char *out, int n)
 {
@@ -379,15 +388,26 @@ void hero_hurt(World *w, int damage, int poison, int kind)
 
 static int index_of(const World *w, const Creature *c) { return (int)(c - w->fight.c); }
 
-/* CODE.2 0048:af57 */
-static void provoke(World *w, Creature *c)
+/* CODE.2 0048:af1b */
+static void enrage(World *w, Creature *c)
 {
-    int fl = creature_flags(w, c);
-    if ((c->flags & C_HOSTILE) || (fl & (F_PEACEFUL | F_FOREVER)) || creature_person(w, c)) return;
     c->flags |= C_HOSTILE;
+    if (c->id < STORY_KINDS) w->story.npc[c->id] |= NPC_SILENT; /* no more talk with their like */
+}
+
+/* CODE.2 0048:af57 */
+void creature_provoke(World *w, Creature *c)
+{
+    enrage(w, c);
     if (c->id != LEADER) return;
     for (int i = 0; i < w->fight.count; i++)
-        if (here(w, &w->fight.c[i]) && w->fight.c[i].id == LEADERS_GUARD) w->fight.c[i].flags |= C_HOSTILE;
+        if (here(w, &w->fight.c[i]) && w->fight.c[i].id == LEADERS_GUARD) enrage(w, &w->fight.c[i]);
+}
+
+/* CODE.2 0048:aebe */
+static void provoke(World *w, Creature *c)
+{
+    if (!(creature_flags(w, c) & (F_PEACEFUL | F_FOREVER)) && !creature_person(w, c)) creature_provoke(w, c);
 }
 
 static void drop_all(World *w, Creature *c)
@@ -398,7 +418,7 @@ static void drop_all(World *w, Creature *c)
     while (i >= 0) { int n = w->item[i].next; rules_put_item(w, c->level, row, col, i); i = n; }
 }
 
-static void vanish(World *w, Creature *c)
+void creature_vanish(World *w, Creature *c)
 {
     int row, col;
     creature_square(c, &row, &col);
@@ -426,6 +446,7 @@ void creature_hurt(World *w, int i, int damage, int poison, int kind, int by_her
     if (c->hp > 0) return;
     const Image *im = game_image(w->game, w->game->art_npc + r[N_ART]);
     if (fl & F_CORPSE) c->frame = (uint8_t)(im ? im->frames - 1 : 0);
+    if (c->id < STORY_KINDS) w->story.npc[c->id] |= NPC_DEAD | NPC_SILENT;
     drop_all(w, c);
     if (!r[N_NAMED]) {
         char name[80];
@@ -643,6 +664,12 @@ static void land(World *w, Missile *m)
     int row = m->x >> 5, col = m->y >> 5;
     if (m->arrow && !roll(w, 25)) { rules_free_item(w, m->item); return; }
     if (kind_of(w, m->item) == K_FLASK) {
+        if (w->item[m->item].type == DECANTER) { /* CODE.2 0048:ce15 */
+            w->story.var[DECANTER_BROKEN] = 1;
+            talk_start(w, BALTHAZAR, -1);
+            for (int i = 0; i < w->fight.count; i++) if (here(w, &w->fight.c[i]) && w->fight.c[i].id == BALTHAZAR) creature_vanish(w, &w->fight.c[i]);
+            hero_learn(w, 0x16C7);
+        }
         rules_free_item(w, m->item);
         if ((m->item = (int16_t)rules_new_item(w, BROKEN_GLASS)) < 0) return;
     }
@@ -758,11 +785,16 @@ static void strike(World *w, int slot, int which, int target)
     rules_numbers(w, TEXT_HIT, sum, damage);
     provoke(w, c);
     if (!damage) { c->shown = 0; c->shown_for = 3; return; }
-    if (type == RUSTED && (f->rust = (uint16_t)(f->rust + damage)) >= 250) {
-        char a[80];
+    if (type == RUSTED && !f->rust) talk_start(w, RUSTED_SPEAKS, -1); /* CODE.2 0048:b3ce */
+    if (type == WARMONGER && f->rust + damage > 1000 && w->story.var[SWORD_POWER] < 9) { /* 0048:b481 */
+        w->story.var[SWORD_POWER]++;
+        f->rust = 0;
+        talk_start(w, WARMONGER_SPEAKS, -1);
+    } else if (type == RUSTED || type == WARMONGER) f->rust = (uint16_t)(f->rust + damage);
+    if (type == RUSTED && f->rust - damage >= 250) {
         w->item[item].type = WARMONGER;
-        item_name(w, item, a, sizeof a);
-        snprintf(w->say, sizeof w->say, "The rust falls away. You hold %s!", a);
+        w->story.var[SWORD_POWER] = 1;
+        talk_start(w, WARMONGER_SPEAKS, -1);
     } else if (item >= 0 && k >= 0) wear_out(w, slot, damage);
     creature_hurt(w, target, damage, type == SERPENT_STAFF, HIT_WEAPON, 1);
     hero_practise(w, k, damage < 50 ? 1 : 2);
@@ -909,10 +941,10 @@ void monsters_tick(World *w)
         if (!here(w, c)) continue;
         int row, col;
         creature_square(c, &row, &col);
-        if (tall_as_plate(w, c) && world_level(w)->tile[row][col] == 0x26) { drop_all(w, c); vanish(w, c); continue; } /* the floor opened */
+        if (tall_as_plate(w, c) && world_level(w)->tile[row][col] == 0x26) { drop_all(w, c); creature_vanish(w, c); continue; } /* the floor opened */
         if (c->shown_for) c->shown_for--;
         if (c->hp <= 0) {
-            if (!c->shown_for && !(creature_flags(w, c) & F_CORPSE)) vanish(w, c);
+            if (!c->shown_for && !(creature_flags(w, c) & F_CORPSE)) creature_vanish(w, c);
             continue;
         }
         c->wait = (int16_t)(c->wait - 2); /* the original's clock runs twice as fast */

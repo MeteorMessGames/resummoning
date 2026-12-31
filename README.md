@@ -8,14 +8,16 @@ game (v1.2); the port reads its files directly.
 
 Status: early. You can explore the dungeon: archways, ladders, pits, gates, levers, pressure
 plates, key slots, signs, items, containers and worn gear work. Magic works, monsters fight and
-can be fought, and the game saves. There are no conversations, character creation, sound, intro or
-ending yet. Until there is character creation you are a beginning sorcerer. The Kano Parchment that
-Otto gives lies on the floor for now. Enchanted worn gear only counts as armour.
+can be fought, people talk, and the game saves. There is no character creation, sound, intro or
+ending yet. Until there is character creation you are a beginning sorcerer called Wanderer. Enchanted worn gear only counts as armour.
 
 ## Controls
 - Move: WASD (Modern), arrow keys or numpad, or click (or hold) on the floor. How fast you go depends on your
   agility, load, tiredness and footwear, as in the original.
 - Use or pick up: click it, or E for the nearest thing. Hold Alt to label everything in view.
+- Talk: click somebody, or C for the nearest person or sign in view (in Modern also E beside them). Any key or a click
+  goes on; click a red word to ask about it, or press its first letter (Shift in Classic). Pick a topic with the arrows and
+  Enter or the mouse, or type any word. Esc or the right button ends it; in Modern you still get what was being given.
 - Character panel: `-` raises it, `+` lowers it, with Shift all the way; I or a click
   on the portrait does both. `[` raises it all the way and `]` lowers it; again puts it back. Its top edge can be dragged.
 - Fight (Modern): hold the left button on a monster to walk up and keep hitting it, or the right button for the
@@ -42,7 +44,7 @@ Otto gives lies on the floor for now. Enchanted worn gear only counts as armour.
   R (Modern) resume. In Modern, W and S move up and down, and N only picks New game: press Enter to start it.
 - Save: F5. Load: F9 (Modern). The game also saves when you change level or quit.
 - Your saves from the original: "Load an original save" in the menu. They are only read, never changed. Not carried over
-  yet: the hero's name and face, and what people have told you.
+  yet: the hero's face.
 - Zoom: mouse wheel. Map: Tab or M. Full screen: F11 or Alt+Enter. Menu: Esc, O or the disk
 
 The menu switches between **Modern** and **Classic**. Classic moves in the

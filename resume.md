@@ -38,7 +38,7 @@ switch that puts the original's behaviour back.
 Done: data readers, drawing, walking, doors, levers, plates, items, containers, worn gear, magic,
 the character panel, map, saves, Modern/Classic switch, monsters and fighting.
 
-**Git state:** everything up to the original's saves and the restyled screens is committed and pushed, and was delivered
+**Git state:** everything up to conversations and Classic's Y/N question is committed and pushed, and was delivered
 to the Windows desktop and the laptop on 2026-12-31; nobody has said yet how it runs there.
 
 The mockup (link in `work/local-notes.md`) has seven real frames. The owner asked for the roll text in
@@ -67,24 +67,22 @@ The port's own screens use the original's art and lettering (`src/frame.c`, appr
 underlined choices in Classic and a list in Modern, first letters work in both; the saves list, death box, parchment map,
 labels, hints and quick slots follow the same style. The map no longer marks levers and keyholes, as in the original.
 
-The original's saves load from the menu (`src/ogsave.c`, approved). Not carried over: name, face, conversations, boulders,
-gateways, spells in the air, the Warmonger's growth. Writing the original's format is not planned.
+The original's saves load from the menu (`src/ogsave.c`, approved). Not carried over: face, boulders,
+gateways, spells in the air. Writing the original's format is not planned.
 
 Not tried on real Windows: Alt+F4 no longer closing the game, and the Sticky Keys question staying away.
 
 ## Next steps, in order
-1. Try on screen what has only been tested as rules or not at all: bows, throwing, attack spells and
-   wands on monsters, monsters that cast, a kill and its loot, dying in Classic. The Windows
-   build fights fine under Wine; it has not been tried on real Windows since combat went in.
-2. **Conversations** (`INTERACT`, `KEYWORDS`, people): not started, file formats not decoded.
-   Until then clicking a person says talking is not in yet, and the Kano Parchment that Otto gives
-   lies on the floor in front of them (`magic_give_kano` in `src/magic.c`; remove it then).
+1. Fighting was tried on screen on Linux (bows, throwing, attack spells, wands, casters, loot, death in both modes).
+   Not tried on real Windows since combat went in.
+2. Left over from conversations (`src/talk.c`, the "Conversations" part of `src/main.c`; look approved): the pictures of the
+   effects people cast (action 29), the ending, and talks that start by themselves other than the swords' and the Decanter's
+   (palimpsest, Shadow Weaver, Guardian Swords, gear put on). The hero is "Wanderer" until step 3.
 3. Character creation (now everyone starts as the same beginning sorcerer).
 
 ## Known gaps
 - Powers of enchanted worn gear (amulets and so on, effects 128 and up) do nothing apart from their armour
   value and the speed that footwear and the Shield of Swiftness give.
-- WarMonger does not grow further after it appears.
 - Gaze attacks (creature flag 0x800) are missing.
 - Starting with skill 1 in blades is a guess; character creation will settle it.
 - In both modes the roll text names the damage before the hero's armour, so it can be higher than

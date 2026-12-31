@@ -76,6 +76,16 @@ CODE.2 0048:02e1, a jump for each key. What the port does with them is in `READM
 - Middle button is key 1. Right button (0048:eaea) picks up or stows, or picks another spell on a gem.
 - The number of weapons with a second attack grows with skill: 13 for a beginner, 21 at skill 9.
 
+## Conversations
+CODE.2 0048:922b, checked in DOSBox. The script language is in `formats.md`; `src/talk.c` runs it.
+- C or a click talks to the nearest person or sign in view, with no limit on distance. Time stands still meanwhile.
+- First the rules for a start run, then the hero picks one of up to six words, or types any. Only the first four letters count.
+- A red word clicked in a speech, or its capital letter, is asked at once. Only the last speech of an answer counts.
+- Escape stops the answer where it is: what would have been given after it is lost. (Modern finishes it.)
+- Somebody turned hostile, and everybody of their kind, no longer talks (0048:62bf).
+- The Rusted Blade speaks at the first damage it does and changes at the first blow after 250; WarMonger then speaks and
+  grows after every 1000, eight times (0048:b3ce, b481). Breaking the Decanter ends Balthazar on that level (0048:ce15).
+
 ## Skulls
 CODE.2 0048:0831, checked in DOSBox. Font 0 (8x12), centred in 320, first line at 51, 13 apart, straight over the dungeon.
 Lines are the length divided by (width / 320 + 1), stretched to the next space, or cut at the last one if too wide.
@@ -91,4 +101,4 @@ Lines are the length divided by (width / 320 + 1), stretched to the next space, 
 ## Port decisions, not the original's
 - "miss" over a monster, names and health bars, and the death box.
 - Modern steps over bodies; Classic pushes them, as the original does.
-- Creatures that carry quest items drop them; the Kano Parchment lies on the floor until people can talk.
+- Creatures that carry quest items drop them.

@@ -62,6 +62,7 @@ typedef struct {
     double slide_was;
     int sliding, slide_from;              /* dragging the panel by its top edge */
     int menu_open, menu_at;
+    int asking;                           /* Classic: "Start a new game (Y/N) ?" is up, in place of the menu */
     char folder[1024];                    /* the player's copy of the game */
     OgSave old[OG_SLOTS];                 /* the original's saves, while their list is open */
     int old_open, old_count, old_at, old_top;
@@ -81,6 +82,15 @@ typedef struct {
     Image big;                            /* the original's large lettering, for what skulls say */
     uint8_t big_w[128];
     int about;                            /* V: which of the original's three lines is next, or 0 */
+    int talk_open, talk_pick, talk_at;    /* a conversation is on screen; keyword chosen in a speech; line of the list */
+    int talk_eat, talk_seed;              /* this key press is used up; looks of the window */
+    int talk_sudden;                      /* it began by itself: do not let a blow close it */
+    int talk_x, talk_y, talk_zoom, ask_top;
+    double talk_since;                    /* seconds this window has been up */
+    char talk_typed[WORD_LEN], said[TALK_LEN]; /* the last thing they said stays up in Modern */
+    int said_face, links, link_word[10];
+    SDL_Rect link[10];                    /* words in it that can be asked about, on the window */
+    char link_letter[10];
     int packing, pack_at;                 /* Classic: the keys move the pointer over the pack, and the slot it is on */
     double since_save;
     Glide glide[CREATURES_MAX];
@@ -627,6 +637,8 @@ static void throw_now(App *a)
 }
 
 static int pick_creature(App *a);
+static void talk_to(App *a, int i);
+static void draw_talk(App *a);
 
 /* Walks up to the chosen creature and keeps hitting it. */
 static void fight_on(App *a, double dt)
@@ -683,7 +695,7 @@ static void step_hero(App *a, double pixels)
 {
     Hero *h = &a->hero;
     double dr = 0, dc = 0;
-    int busy = a->map_open || a->menu_open || a->page[0] || a->packing, d = busy ? -1 : steady_direction(a), keys = d >= 0;
+    int busy = a->map_open || a->menu_open || a->page[0] || a->packing || a->talk_open, d = busy ? -1 : steady_direction(a), keys = d >= 0;
     if (keys) {
         a->path_len = 0;
         a->want = USE_NONE;
@@ -850,7 +862,8 @@ static void update(App *a, double dt)
         a->about = a->about % 3 ? a->about + 1 : 0;
     }
     slide_keys(a, dt);
-    if (a->menu_open || a->memo_open || a->page[0] || a->map_open || a->world.fight.dead) return;
+    a->talk_since += dt;
+    if (a->menu_open || a->memo_open || a->page[0] || a->map_open || a->world.fight.dead || a->world.talk.show) return;
     a->world.played += dt;
     if (a->world.fight.swing_for && a->classic) a->beat = fmin(a->beat, 0); /* the original stands still to strike */
     stand(a);
@@ -1046,10 +1059,13 @@ static int near_miss(App *a, int button)
 /* Modern: a click on somebody. 1 if there was somebody. */
 static int click_creature(App *a, int button)
 {
-    int i = a->classic ? -1 : pick_creature(a);
+    int i = pick_creature(a);
     if (i < 0) return 0;
+    Creature *c = &a->world.fight.c[i];
+    if (creature_talks(&a->world, c) && (a->classic || !(c->flags & C_HOSTILE))) { talk_to(a, i); return 1; }
+    if (a->classic) return 0;
     a->want = USE_NONE;
-    if (creature_person(&a->world, &a->world.fight.c[i])) { toast(a, "Talking isn't in this version yet."); return 1; }
+    if (creature_person(&a->world, c)) return 1;
     if (button && best_hand(&a->world, 1) < 0 && magic_hand(&a->world) >= 0) { attack(a, magic_hand(&a->world), 1, i); return 1; }
     a->target = i;
     a->target_button = button;
@@ -1301,7 +1317,7 @@ static void draw_panel(App *a)
 {
     int x, y, s = panel_at(a, &x, &y), pitch;
     void *px;
-    const char *say = a->toast_left > 0 && fits_strip(a) ? a->toast : NULL;
+    const char *say = a->toast_left > 0 && !a->asking && fits_strip(a) ? a->toast : NULL;
     int hx, hy;
     a->hud.why = !a->classic && panel_hit(a) == HUD_STATS && panel_mouse(a, &hx, &hy) ? hud_stat_at(&a->hud, hx, hy) : -1;
     hud_draw(&a->hud, &a->world, slot_at(a), a->drag, say);
@@ -1761,7 +1777,8 @@ static void menu_do(App *a, int i)
     case M_MODE: set_classic(a, !a->classic); break;
     case M_FULL: set_full(a); break;
     case M_NEW:
-        a->menu_open = 0;
+        if (a->classic && !a->asking) { a->asking = 1; break; }
+        a->asking = a->menu_open = 0;
         if (new_game(a)) a->quit = 1;
         else toast(a, a->classic ? "A new game. Load in the menu brings back your last F5 save." : "A new game. F9 brings back your last F5 save.");
         break;
@@ -1772,6 +1789,14 @@ static void menu_do(App *a, int i)
 static void draw_menu(App *a)
 {
     int x, y, cols, rows;
+    if (a->asking) { /* The original's red bar, on the panel's top lines */
+        int z = panel_at(a, &x, &y);
+        Screen *b = plate(a, PANEL_W, 12);
+        for (int i = 0; i < 12 * PANEL_W; i++) if (i % PANEL_W < 312) b->px[i] = (uint8_t)(0x3C - i / PANEL_W);
+        large(a, b, 0, "Start a new game (Y/N) ?");
+        plate_show(a, x, y, z);
+        return;
+    }
     menu_size(a, &cols, &rows);
     int k = menu_spot(a, cols * 8, rows * 8, &x, &y);
     Screen *s = plate(a, cols * 8, rows * 8);
@@ -1987,7 +2012,7 @@ static void draw_magic(App *a, int cx, int cy)
         const Bolt *b = &m->bolt[i];
         const Image *im = b->live ? game_image(&a->game, b->art) : NULL;
         if (!im) continue;
-        int f = b->burst ? (b->burst - 1 < im->frames ? b->burst - 1 : im->frames - 1) : im->frames == 8 ? b->frame & 7 : 0;
+        int f = b->burst ? (b->burst < im->frames ? b->burst : im->frames - 1) : im->frames == 8 ? b->frame & 7 : 0; /* a burst is pictures 1-4; 0 is the bolt in flight, or blank */
         draw_image(&a->scr, &a->game, b->art, f, b->y - b->x + 16 - im->w / 2 - cx, (b->x + b->y) / 2 + 2 - im->h / 2 - cy);
     }
 }
@@ -2278,16 +2303,393 @@ static void draw(App *a)
     SDL_RenderSetClipRect(a->ren, &view);
     SDL_RenderCopy(a->ren, a->tex, NULL, &to);
     SDL_RenderSetClipRect(a->ren, NULL);
-    if (!a->classic && !a->map_open && !a->menu_open && !a->memo_open && !a->page[0]) { draw_labels(a); draw_names(a); }
+    if (!a->classic && !a->map_open && !a->menu_open && !a->memo_open && !a->page[0] && !a->talk_open) { draw_labels(a); draw_names(a); }
     if (a->map_open) draw_map(a);
     else { draw_panel(a); if (!a->classic) draw_keys(a); }
     if (!a->map_open && !a->menu_open) { draw_slot_label(a); draw_carried(a); }
     if (a->memo_open) draw_memo(a);
+    if (a->talk_open) draw_talk(a);
     if (a->page[0]) draw_speech(a, a->page);
-    else if (a->toast_left > 0 && !a->menu_open && !(a->memo_open && !a->classic) && !fits_strip(a)) draw_note(a, a->toast);
+    else if (a->toast_left > 0 && !a->menu_open && !a->talk_open && !(a->memo_open && !a->classic) && !fits_strip(a)) draw_note(a, a->toast);
     if (a->world.fight.dead) draw_death(a);
     if (a->menu_open && a->old_open) draw_old(a);
     else if (a->menu_open) draw_menu(a);
+}
+
+/* ---- Conversations ---- */
+
+enum { ASK_BYE = TOPICS + 1, LINKS = 10, ART_SIGN = 54, ART_CRYSTAL = 21, LINE = 10, LIST_LINE = 13 };
+enum { SAY_X = 0x18, SAY_COLS = 33, SAY_TEXT = 0x59, SAY_UNDER = 0x2C, SAY_RIGHT = 0x117 };
+
+/* The keywords on offer, in order. Returns how many. */
+static int topics(const App *a, int k[TOPICS])
+{
+    int n = 0;
+    for (int i = 0; i < TOPICS; i++) if (a->world.talk.topic[i] >= 0) k[n++] = a->world.talk.topic[i];
+    return n;
+}
+
+/* A new window is up, or the conversation is over. */
+static void talk_shown(App *a)
+{
+    Talk *t = &a->world.talk;
+    if (t->show == TALK_ASK && a->talk_pick >= 0) { /* a word in the last speech was chosen */
+        int k = a->talk_pick;
+        a->talk_pick = NO_WORD;
+        talk_word(&a->world, k);
+        if (t->show != TALK_ASK) { talk_shown(a); return; }
+    }
+    a->talk_pick = NO_WORD;
+    a->talk_since = a->talk_at = 0;
+    a->talk_typed[0] = 0;
+    a->talk_seed += 37;
+    if (t->show == TALK_SAY) { snprintf(a->said, sizeof a->said, "%s", t->text); a->said_face = t->face; }
+    if (t->show) return;
+    a->talk_open = 0;
+    a->hold = 1e9;
+    settle(a);
+}
+
+/* The rules may begin a conversation too. */
+static void talk_open(App *a)
+{
+    const Talk *t = &a->world.talk;
+    if (!t->show || a->talk_open) return;
+    a->talk_open = 1;
+    a->talk_pick = NO_WORD;
+    a->said[0] = 0;
+    a->said_face = -1;
+    a->path_len = 0;
+    a->fire = a->throwing = 0;
+    a->target = a->drag = -1;
+    a->map_open = a->memo_open = a->page[0] = 0;
+    a->talk_eat = a->talk_sudden = 1;
+    a->want = USE_NONE;
+    if (a->lift_to > 0) slide(a, 0);
+    talk_shown(a);
+}
+
+static void talk_to(App *a, int i)
+{
+    const Creature *c = &a->world.fight.c[i];
+    if (!a->classic) a->hero.facing = a->world.facing = facing_to(a, c);
+    talk_start(&a->world, c->id, i);
+    talk_open(a);
+    a->talk_sudden = 0;
+}
+
+/* C: the nearest person or sign in view, however far. CODE.2 0048:df55 */
+static void talk_near(App *a)
+{
+    World *w = &a->world;
+    const Level *lv = lv_of(a);
+    int best = 1 << 30, who = -1, row = -1, col = -1;
+    for (int i = 0; i < w->fight.count; i++) {
+        const Creature *c = &w->fight.c[i];
+        if (!creature_talks(w, c) || !monsters_seen(w, c)) continue;
+        int d = abs((c->y - c->x) - (w->hy - w->hx)) + abs(c->x + c->y - w->hx - w->hy) / 2;
+        if (d < best) { best = d; who = i; }
+    }
+    for (int r = 0; r < lv->h; r++)
+        for (int c = 0; c < lv->w; c++) {
+            if (!lv->seen[r][c] || world_use_kind(w, r, c) != USE_SIGN) continue;
+            int dx = abs((c - w->col - r + w->row) * 32), dy = abs((c - w->col + r - w->row) * 16);
+            if (dx < 160 && dy < 64 && dx + dy < best) { best = dx + dy; who = -1; row = r; col = c; }
+        }
+    if (who >= 0) talk_to(a, who);
+    else if (row >= 0) use(a, row, col);
+    else if (!a->classic) toast(a, "There is nobody here to talk to.");
+}
+
+/* The window has been read. */
+static void talk_on(App *a) { talk_next(&a->world); talk_shown(a); }
+
+/* Leaving. In Modern whatever was being handed over still is; the original forgets it. */
+static void talk_leave(App *a)
+{
+    talk_stop(&a->world, !a->classic);
+    talk_shown(a);
+}
+
+static void talk_ask(App *a, int keyword)
+{
+    if (keyword >= 0 && talk_word(&a->world, keyword)) talk_shown(a);
+    else a->talk_typed[0] = 0;
+}
+
+/* The chosen line of the list: a topic, what was typed, or goodbye. */
+static void talk_choose(App *a)
+{
+    int k[TOPICS], n = topics(a, k);
+    if (a->talk_at < n) { talk_ask(a, k[a->talk_at]); return; }
+    if (a->talk_at == ASK_BYE || (a->classic && !n && !a->talk_at) || !SDL_strcasecmp(a->talk_typed, "bye")) { talk_leave(a); return; }
+    if (a->talk_typed[0]) talk_ask(a, talk_keyword(&a->world, a->talk_typed));
+}
+
+/* Lays the speech out as the original does, and draws it unless s is NULL. Returns how many lines. */
+static int say_text(App *a, Screen *s, const char *t, int face, int top, int rows)
+{
+    int space = hud_text_width(&a->hud, " "), lines = 1, wide = 0, limit = 0xBE;
+    char word[128];
+    for (int pass = 0, x = SAY_TEXT, y = 0; pass < 2; pass++) {
+        const char *p = t;
+        if (pass) {
+            if (!s) break;
+            y = top + 8 + ((rows - 2) * 8 - lines * LINE) / 2;
+            a->links = 0;
+        }
+        while (*p) {
+            int link = 0;
+            size_t n = 0;
+            while (*p == ' ') p++;
+            if (*p == '*') { link = 1; p++; }
+            const char *from = p;
+            for (; *p && *p != ' '; p++) if (n < sizeof word - 1) word[n++] = *p;
+            word[n] = 0;
+            if (!n) break;
+            if (word[n - 1] == '"') word[n - 1] = '%'; /* the closing quote in the original's lettering */
+            int w = hud_text_width(&a->hud, word);
+            if (!pass) { /* CODE.2 0048:6d77 */
+                if (wide + w + space > limit) { lines++; wide = 0; limit = lines <= 5 ? 0xBE : 0xEB; }
+                wide += w + space;
+                continue;
+            }
+            if (x + w + space > SAY_RIGHT) { y += LINE; x = face >= 0 && y < top + 0x3C ? SAY_TEXT : SAY_UNDER; }
+            hud_text_tint(&a->hud, s, x - SAY_X, y, word, TINT_NONE);
+            if (link && a->links < LINKS) {
+                int skip = 0, at = x;
+                while (word[skip] && !isalpha((unsigned char)word[skip])) { at += hud_text_width(&a->hud, (char[]){ word[skip], 0 }); skip++; }
+                while (n > (size_t)skip && !isalpha((unsigned char)word[n - 1])) word[--n] = 0;
+                int long_ = hud_text_width(&a->hud, word + skip);
+                frame_underline(s, &a->game, at - SAY_X, y + 8, long_ - 1);
+                a->link[a->links] = (SDL_Rect){ at - SAY_X, y, long_, LINE };
+                a->link_word[a->links] = talk_keyword(&a->world, from + skip);
+                a->link_letter[a->links++] = (char)toupper((unsigned char)word[skip]);
+            }
+            x += w + space;
+        }
+    }
+    return lines;
+}
+
+/* Where the window goes: the original's place in Classic, the top of the window at the menus' size in Modern. */
+static void talk_show_plate(App *a, int x, int y)
+{
+    int px, py, rw, rh;
+    a->talk_zoom = a->zoom;
+    a->talk_x = a->view_x + x * a->zoom;
+    a->talk_y = a->view_y + y * a->zoom;
+    if (!a->classic) {
+        SDL_GetRendererOutputSize(a->ren, &rw, &rh);
+        a->talk_zoom = menu_spot(a, a->plate.w, a->plate.h, &px, &py);
+        a->talk_x = px;
+        a->talk_y = 8 * a->talk_zoom;
+    }
+    plate_show(a, a->talk_x, a->talk_y, a->talk_zoom);
+}
+
+static void talk_face(App *a, Screen *s, int face, int x, int y)
+{
+    frame_picture(s, &a->game, a->game.art_portrait + (face < 0 ? HERO_PORTRAIT : face), x, y);
+}
+
+static void talk_cursor(Screen *s, int x, int y)
+{
+    for (int i = 0; i < 21; i++) s->px[(y + 1 + i / 3) * s->w + x + 1 + i % 3] = OUTLINE_BLUE;
+}
+
+/* Modern's list, under what was said last: item i's place on the plate. */
+static SDL_Rect ask_spot(const App *a, int i, int n)
+{
+    int rows = (n + 1) / 2, last = i >= TOPICS;
+    return (SDL_Rect){ i == ASK_BYE ? 200 : !last && i % 2 ? 140 : 18, a->ask_top + (last ? rows : i / 2) * LIST_LINE, i == ASK_BYE ? 48 : i == TOPICS ? 174 : 112, 12 };
+}
+
+static int say_rows(int lines) { return lines < 6 ? 9 : ((lines - 5) * 10 + 5) / 8 + 9; } /* CODE.2 0048:6f69 */
+
+static void draw_said(App *a, int list)
+{
+    const Talk *t = &a->world.talk;
+    int rows = say_rows(say_text(a, NULL, a->said, a->said_face, 0, 0)), k[TOPICS], n = topics(a, k), all = rows;
+    if (list) all += ((n + 1) / 2 + 1) * LIST_LINE / 8 + 1;
+    Screen *s = plate(a, SAY_COLS * 8, all * 8);
+    frame_draw(s, &a->game, 0, 0, SAY_COLS, all, (unsigned)a->talk_seed);
+    int face = a->said_face >= 0 ? a->said_face : t->person;
+    talk_face(a, s, face, 0x24 - SAY_X, 10);
+    int step = (int)(a->talk_since * 18.2 / 2);
+    if (!list && t->special) draw_image(s, &a->game, ART_CRYSTAL, step > 8 ? 8 : step, 0x24 - SAY_X, 10);
+    a->links = 0;
+    if (a->said[0]) say_text(a, s, a->said, face, 0, rows);
+    if (!list) return;
+    a->ask_top = rows * 8 - 5;
+    char word[WORD_LEN + 16];
+    for (int i = 0; i < n; i++) {
+        SDL_Rect q = ask_spot(a, i, n);
+        talk_topic(&a->world, word, k[i]);
+        hud_text_tint(&a->hud, s, q.x + 3, q.y + 2, word, TINT_NONE);
+        if (i == a->talk_at) frame_outline(s, q.x, q.y, hud_text_width(&a->hud, word) + 6, q.h, OUTLINE_BLUE);
+    }
+    SDL_Rect q = ask_spot(a, TOPICS, n), bye = ask_spot(a, ASK_BYE, n);
+    snprintf(word, sizeof word, "Ask about: ");
+    hud_text_tint(&a->hud, s, q.x + 3, q.y + 2, word, TINT_GREY);
+    int x = q.x + 3 + hud_text_width(&a->hud, word);
+    hud_text_tint(&a->hud, s, x, q.y + 2, a->talk_typed, TINT_NONE);
+    if (a->talk_at == TOPICS) talk_cursor(s, x + hud_text_width(&a->hud, a->talk_typed), q.y + 1);
+    if (a->talk_at == TOPICS) frame_outline(s, q.x, q.y, q.w, q.h, OUTLINE_BLUE);
+    hud_text_tint(&a->hud, s, bye.x + 3, bye.y + 2, "Goodbye", TINT_NONE);
+    if (a->talk_at == ASK_BYE) frame_outline(s, bye.x, bye.y, bye.w, bye.h, OUTLINE_BLUE);
+}
+
+/* The original's list. CODE.2 0048:76c0 */
+static void draw_words(App *a)
+{
+    int k[TOPICS], n = topics(a, k), rows = n < 4 ? 9 : (n - 3) * 10 / 8 + 10;
+    char word[WORD_LEN];
+    Screen *s = plate(a, 23 * 8, rows * 8);
+    frame_draw(s, &a->game, 0, 0, 23, rows, (unsigned)a->talk_seed);
+    talk_face(a, s, -1, 0xE7 - 0x6A, 10);
+    for (int i = 0; i < (n ? n : 1); i++) {
+        if (!n) snprintf(word, sizeof word, "Bye");
+        else talk_topic(&a->world, word, k[i]);
+        hud_text_tint(&a->hud, s, 16, 0x11 + LINE * i, word, TINT_NONE);
+        if (i == a->talk_at) frame_outline(s, 15, 0x10 + LINE * i, hud_text_width(&a->hud, word) + 2, 11, OUTLINE_BLUE);
+    }
+    if (!n) n = 1;
+    hud_text_tint(&a->hud, s, 17, 0x11 + LINE * n, a->talk_typed, TINT_NONE);
+    talk_cursor(s, 17 + hud_text_width(&a->hud, a->talk_typed), 0x11 + LINE * n);
+    if (a->talk_at >= n) frame_outline(s, 15, 0x10 + LINE * n, 0x6C, 11, OUTLINE_BLUE);
+}
+
+static void draw_talk(App *a)
+{
+    const Talk *t = &a->world.talk;
+    if (t->show == TALK_SAY || (t->show == TALK_ASK && !a->classic)) {
+        draw_said(a, t->show == TALK_ASK);
+        talk_show_plate(a, SAY_X, 8);
+    } else if (t->show == TALK_ASK) {
+        draw_words(a);
+        talk_show_plate(a, 0x6A, 10);
+    } else if (t->show == TALK_SIGNS) { /* CODE.2 0048:6e24 */
+        uint8_t sign[SPELL_LEN];
+        int n = talk_signs(&a->world, sign);
+        Screen *s = plate(a, 34 * 8, 80);
+        frame_draw(s, &a->game, 0, 0, 34, 10, (unsigned)a->talk_seed);
+        for (int i = 0; i < n && i <= a->talk_since * 18.2 / 12; i++) draw_image(s, &a->game, ART_SIGN, sign[i] + 1, (320 - 32 * n) / 2 + 4 + 32 * i - 0x18, 0x28 - 0x14);
+        talk_show_plate(a, 0x18, 0x14);
+    } else { /* CODE.2 0048:723b */
+        char part[WRAP_LINES][WRAP_LEN];
+        char text[TALK_LEN];
+        int len = snprintf(text, sizeof text, "%s", t->text);
+        if (len > 0 && text[len - 1] == '"') text[len - 1] = '%';
+        int n = wrap(a, text, 0xB4 - hud_text_width(&a->hud, " "), part);
+        Screen *s = plate(a, 31 * 8, 72);
+        frame_draw(s, &a->game, 0, 0, 31, 9, (unsigned)a->talk_seed);
+        talk_face(a, s, t->show == TALK_AS ? t->face : -1, 0xE4 - 0x28, 10);
+        for (int i = 0; i < n; i++) hud_text_tint(&a->hud, s, 0x36 - 0x28, 0x55 - 0x30 - 5 * n + LINE * i, part[i], TINT_NONE);
+        talk_show_plate(a, 0x28, 0x30);
+    }
+}
+
+static int talk_link(const App *a)
+{
+    int x = (a->mx - a->talk_x) / a->talk_zoom, y = (a->my - a->talk_y) / a->talk_zoom;
+    for (int i = 0; i < a->links; i++) {
+        const SDL_Rect *q = &a->link[i];
+        if (a->mx >= a->talk_x && a->my >= a->talk_y && x >= q->x && x < q->x + q->w && y >= q->y && y < q->y + q->h) return i;
+    }
+    return -1;
+}
+
+/* The line of the list under the mouse, or -1. */
+static int talk_line(const App *a)
+{
+    int k[TOPICS], n = topics(a, k);
+    if (a->mx < a->talk_x || a->my < a->talk_y || !a->talk_zoom) return -1;
+    int x = (a->mx - a->talk_x) / a->talk_zoom, y = (a->my - a->talk_y) / a->talk_zoom;
+    if (a->classic) {
+        int i = y < 0x11 ? -1 : (y - 0x11) / LINE;
+        return x >= 15 && x < 15 + 0x6C && i >= 0 && i <= (n ? n : 1) ? i : -1;
+    }
+    for (int i = 0; i <= ASK_BYE; i++) {
+        if (i >= n && i < TOPICS) continue;
+        SDL_Rect q = ask_spot(a, i, n);
+        if (x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h) return i;
+    }
+    return -1;
+}
+
+static void talk_mouse(App *a)
+{
+    int i = a->world.talk.show == TALK_ASK ? talk_line(a) : -1;
+    if (i >= 0) a->talk_at = i;
+}
+
+/* 1 while keys and clicks meant for a fight are still coming in. */
+static int talk_early(App *a)
+{
+    if (a->talk_sudden && a->talk_since < 0.7) return 1;
+    a->talk_sudden = 0;
+    return 0;
+}
+
+static void talk_button(App *a, int button)
+{
+    if (talk_early(a)) return;
+    const Talk *t = &a->world.talk;
+    int k = a->links ? talk_link(a) : -1, line_ = t->show == TALK_ASK ? talk_line(a) : -1;
+    a->hold = 1e9;
+    if (button == SDL_BUTTON_RIGHT) { talk_leave(a); return; }
+    if (button != SDL_BUTTON_LEFT) return;
+    if (t->show != TALK_ASK) {
+        if (t->show == TALK_SAY && k >= 0) a->talk_pick = a->link_word[k];
+        talk_on(a);
+    } else if (!a->classic && k >= 0) talk_ask(a, a->link_word[k]);
+    else if (line_ >= 0) { a->talk_at = line_; talk_choose(a); }
+}
+
+static void talk_key(App *a, SDL_Keysym k)
+{
+    const Talk *t = &a->world.talk;
+    int list[TOPICS], n = topics(a, list), typing = a->classic ? (n ? n : 1) : TOPICS;
+    size_t len = strlen(a->talk_typed);
+    a->talk_eat = 1; /* the letter this key makes is not for the next window */
+    if (talk_early(a)) return;
+    if (k.sym == SDLK_ESCAPE) { talk_leave(a); return; }
+    if ((k.sym >= SDLK_LCTRL && k.sym <= SDLK_RGUI) || k.sym == SDLK_CAPSLOCK) return;
+    if (t->show != TALK_ASK) {
+        if (t->show == TALK_SAY && (!a->classic || (k.mod & (KMOD_SHIFT | KMOD_CAPS)))) /* the first letter of a red word */
+            for (int i = 0; i < a->links; i++) if (k.sym == tolower(a->link_letter[i])) { a->talk_pick = a->link_word[i]; break; }
+        talk_on(a);
+        return;
+    }
+    a->talk_eat = 0;
+    if (k.sym == SDLK_RETURN || k.sym == SDLK_KP_ENTER) { a->talk_eat = 1; talk_choose(a); }
+    else if (k.sym == SDLK_BACKSPACE) { if (len) a->talk_typed[len - 1] = 0; }
+    else if (a->classic) {
+        if (k.sym == SDLK_UP && a->talk_at > 0) a->talk_at--;
+        else if (k.sym == SDLK_DOWN && a->talk_at < typing) a->talk_at++;
+    } else if (k.sym == SDLK_LEFT || k.sym == SDLK_RIGHT) {
+        if (a->talk_at >= TOPICS) a->talk_at = a->talk_at == TOPICS ? ASK_BYE : TOPICS;
+        else if ((a->talk_at ^ 1) < n) a->talk_at ^= 1;
+    } else if (k.sym == SDLK_DOWN) {
+        if (a->talk_at + 2 < n) a->talk_at += 2;
+        else if (a->talk_at < TOPICS) a->talk_at = a->talk_at / 2 < (n - 1) / 2 ? n - 1 : a->talk_at % 2 ? ASK_BYE : TOPICS;
+    } else if (k.sym == SDLK_UP) {
+        if (a->talk_at >= TOPICS) { if (n) a->talk_at = a->talk_at == ASK_BYE || n % 2 == 0 ? n - 1 - (a->talk_at == TOPICS) : n - 1; }
+        else if (a->talk_at >= 2) a->talk_at -= 2;
+    }
+}
+
+static void talk_type(App *a, const char *s)
+{
+    if (a->talk_eat || a->world.talk.show != TALK_ASK) return;
+    int k[TOPICS], n = topics(a, k);
+    size_t len = strlen(a->talk_typed);
+    if (s[0] < 32 || s[0] > 126 || s[1] || (s[0] == ' ' && !len) || len + 1 >= sizeof a->talk_typed) return;
+    a->talk_at = a->classic ? (n ? n : 1) : TOPICS;
+    a->talk_typed[len] = s[0];
+    a->talk_typed[len + 1] = 0;
+    if (hud_text_width(&a->hud, a->talk_typed) > 0x5E) a->talk_typed[len] = 0;
 }
 
 /* ---- Input ---- */
@@ -2406,7 +2808,7 @@ static int og_key(App *a, SDL_Keysym k)
     case SDLK_KP_5: slide(a, 0); return 1;
     case SDLK_c:
         if (alt && a->classic) { a->cam_x = floor((a->col - a->row) * 32 + 0.5) + 16; a->cam_y = floor((a->col + a->row) * 16 + 0.5) + 16; }
-        else if (!alt) toast(a, "Talking isn't in this version yet.");
+        else if (!alt) talk_near(a);
         return 1;
     case SDLK_q: if (!alt) return 0; a->menu_open = 1; a->old_open = 0; a->menu_at = M_QUIT; a->path_len = 0; return 1;
     case SDLK_v: a->about = 1; a->toast_left = 0; return 1;
@@ -2434,11 +2836,30 @@ static int og_key(App *a, SDL_Keysym k)
     return 0;
 }
 
+/* Somebody to talk to within two squares, or -1. */
+static int beside(const App *a)
+{
+    const World *w = &a->world;
+    int best = -1, least = 72;
+    for (int i = 0; i < w->fight.count; i++) {
+        const Creature *c = &w->fight.c[i];
+        int d = abs(c->x - w->hx) > abs(c->y - w->hy) ? abs(c->x - w->hx) : abs(c->y - w->hy);
+        if (d < least && creature_talks(w, c) && !(c->flags & C_HOSTILE) && monsters_seen(w, c)) { least = d; best = i; }
+    }
+    return best;
+}
+
 static void on_key(App *a, SDL_Keysym k)
 {
     int r, c;
     if (k.sym == SDLK_F11 || (k.sym == SDLK_RETURN && (k.mod & KMOD_ALT))) { set_full(a); return; }
+    if (a->talk_open) { talk_key(a, k); return; }
     if (a->menu_open && a->old_open) { old_key(a, k.sym); return; }
+    if (a->menu_open && a->asking) { /* any key but Y is no */
+        if (k.sym == SDLK_y) menu_do(a, M_NEW);
+        else a->asking = a->menu_open = 0;
+        return;
+    }
     if (a->menu_open) {
         const char *letter = k.sym >= 'a' && k.sym <= 'z' ? strchr(menu_letter, (char)k.sym) : NULL;
         int choice = letter ? menu_order[letter - menu_letter] : -1;
@@ -2491,6 +2912,7 @@ static void on_key(App *a, SDL_Keysym k)
     case SDLK_e: case SDLK_SPACE: case SDLK_RETURN:
         if (k.sym == SDLK_SPACE && !a->classic && close_enemy(a) >= 0) break; /* fight_on() strikes while it is held */
         if (!a->map_open && nearest(a, &r, &c)) { a->path_len = 0; use(a, r, c); }
+        else if (!a->map_open && (c = beside(a)) >= 0) talk_to(a, c);
         break;
     case SDLK_F5: quick_save(a); break;
     case SDLK_F9: quick_load(a); break;
@@ -2516,6 +2938,7 @@ static void right_click(App *a)
 
 static void on_button(App *a, int button)
 {
+    if (a->talk_open) { talk_button(a, button); return; }
     if (a->menu_open && a->old_open) {
         int i = old_hit(a);
         a->hold = 1e9;
@@ -2525,6 +2948,7 @@ static void on_button(App *a, int button)
         else if (button == SDL_BUTTON_LEFT && i >= 0) old_load(a, i);
         return;
     }
+    if (a->menu_open && a->asking) { a->asking = a->menu_open = 0; a->hold = 1e9; return; }
     if (a->menu_open) {
         if (button == SDL_BUTTON_RIGHT) a->menu_open = 0; /* as in the original */
         for (int i = 0; i < M_COUNT; i++) if (button == SDL_BUTTON_LEFT && inside(a, menu_rect(a, i))) { menu_do(a, i); break; }
@@ -2699,12 +3123,14 @@ int main(int argc, char **argv)
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) a.quit = 1;
-            else if (e.type == SDL_KEYDOWN && (!e.key.repeat || a.packing)) on_key(&a, e.key.keysym);
+            else if (e.type == SDL_KEYDOWN && (!e.key.repeat || a.packing || (a.talk_open && e.key.keysym.sym == SDLK_BACKSPACE))) on_key(&a, e.key.keysym);
+            else if (e.type == SDL_TEXTINPUT && a.talk_open) talk_type(&a, e.text.text);
             else if (e.type == SDL_KEYUP) on_key_up(&a, e.key.keysym);
             else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) { a.throwing = a.fire = 0; sticky_question(1); }
             else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED) sticky_question(0);
             else if (e.type == SDL_MOUSEMOTION) {
                 mouse_at(&a, e.motion.x, e.motion.y);
+                if (a.talk_open) talk_mouse(&a);
                 if (a.sliding) {
                     int px, py, k = panel_at(&a, &px, &py);
                     slide(&a, a.slide_was + (double)(a.slide_from - a.my) / k);
@@ -2717,6 +3143,7 @@ int main(int argc, char **argv)
             else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_RIGHT) { if (a.fire == SDL_BUTTON_RIGHT) a.fire = 0; }
             else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT) { mouse_at(&a, e.button.x, e.button.y); end_drag(&a); if (a.fire == SDL_BUTTON_LEFT) a.fire = 0; }
             else if (e.type == SDL_MOUSEWHEEL && e.wheel.y && a.menu_open && a.old_open) old_move(&a, a.old_at + (e.wheel.y < 0 ? 1 : -1));
+            else if (e.type == SDL_MOUSEWHEEL && a.talk_open) ;
             else if (e.type == SDL_MOUSEWHEEL && e.wheel.y && slot_at(&a) >= 0) { /* more shelves */
                 a.world.shelf_page = e.wheel.y < 0 && shelf_more(&a.world);
             } else if (e.type == SDL_MOUSEWHEEL && e.wheel.y && !a.classic) {
@@ -2732,11 +3159,12 @@ int main(int argc, char **argv)
         last = now;
         if (dt > 0.05) dt = 0.05;
         a.hold -= dt;
-        if ((SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) && a.hold <= 0 && a.drag < 0 && !a.sliding && !a.map_open && !a.memo_open && !a.menu_open && !a.page[0]) {
+        if ((SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) && a.hold <= 0 && a.drag < 0 && !a.sliding && !a.map_open && !a.memo_open && !a.menu_open && !a.page[0] && !a.talk_open) {
             click(&a, 0); /* keep following a held button */
             a.hold = 0.1;
         }
         update(&a, dt);
+        talk_open(&a);
         draw(&a);
         if (shot && --frames <= 0) {
             int w, h;
@@ -2755,6 +3183,7 @@ int main(int argc, char **argv)
         if (!vsync) SDL_Delay(4);
     }
     sticky_question(1);
+    while (a.world.talk.show) talk_stop(&a.world, 1); /* nothing promised is lost */
     save_game(&a, "auto.sav");
     ui_close(&a.ui);
     hud_close(&a.hud);

@@ -67,7 +67,7 @@ static int old_save(const char *path, int levels, const char *version)
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     fseek(f, 0, SEEK_END);
-    size_t n = (size_t)ftell(f) - 4, tail = levels * sizeof(Level), keep = sizeof((World *)0)->item + sizeof((World *)0)->pack;
+    size_t n = (size_t)ftell(f) - 8 - sizeof(Story), tail = levels * sizeof(Level), keep = sizeof((World *)0)->item + sizeof((World *)0)->pack;
     size_t magic = version[6] == '4' ? sizeof(Magic) + sizeof(Fight) : version[6] == '3' ? sizeof(Magic) : 0, head = n - tail - keep - sizeof(Magic) - sizeof(Fight);
     uint8_t *b = malloc(n);
     rewind(f);
@@ -87,6 +87,68 @@ static int old_save(const char *path, int levels, const char *version)
 
 static void ticks(World *w, int n) { while (n--) world_tick(w); }
 
+/* Reads on until they wait for a question. */
+static void listen(World *w) { for (int i = 0; i < 40 && w->talk.show && w->talk.show != TALK_ASK; i++) talk_next(w); }
+
+/* Asks about everything until nothing new comes up. Returns how many questions. */
+static int chat(World *w)
+{
+    int n = 0;
+    for (; n < 80; n++) {
+        int k = -1;
+        listen(w);
+        if (w->talk.show != TALK_ASK) break;
+        for (int i = 0; i < TOPICS && k < 0; i++) k = w->talk.topic[i];
+        if (k < 0) { talk_stop(w, 1); break; }
+        if (!talk_word(w, k)) for (int i = 0; i < TOPICS; i++) if (w->talk.topic[i] == k) w->talk.topic[i] = -1; /* nothing to say */
+    }
+    while (w->talk.show) talk_stop(w, 1);
+    return n;
+}
+
+static int in_pack(const World *w, int type)
+{
+    for (int i = 0; i < PACK_MAX; i++) if (w->pack[i] >= 0 && w->item[w->pack[i]].type == type) return i;
+    return -1;
+}
+
+static int ask_otto(World *w)
+{
+    for (int i = 0; i < w->fight.count; i++) if (w->fight.c[i].id == 8) { talk_start(w, 8, i); break; }
+    CHECK(w->talk.show && !(w->story.npc[8] & NPC_MET));
+    CHECK(chat(w) > 1 && (w->story.npc[8] & NPC_MET) && w->story.var[2] == 2); /* 1 once given, 2 after the last question */
+    return in_pack(w, 230);
+}
+
+/* Everybody in the game, twice: they must come to an end, and lose or double nothing. */
+static void test_talk(Game *g)
+{
+    static World w;
+    int all = 0;
+    CHECK(world_open(&w, g) == 0);
+    magic_starting_gear(&w);
+    CHECK(talk_keyword(&w, "BRIG") == talk_keyword(&w, "brigands.") && talk_keyword(&w, "brigands") >= 0 && talk_keyword(&w, "qqqq") < 0 && talk_keyword(&w, "") < 0);
+    CHECK(talk_keyword(&w, "on") >= 0 && talk_keyword(&w, "on") != talk_keyword(&w, "old"));
+    world_go(&w, 1, 22, 24);
+    for (int round = 0; round < 2; round++)
+        for (int i = 0; i < w.fight.count; i++) {
+            if (!creature_talks(&w, &w.fight.c[i]) || !creature_info(&w, w.fight.c[i].id)[0]) continue;
+            talk_start(&w, w.fight.c[i].id, i);
+            CHECK(w.talk.show);
+            CHECK(chat(&w) < 80 && !w.talk.show);
+            all++;
+        }
+    for (int id = 68; id < 120; id++) { talk_start(&w, id, -1); CHECK(chat(&w) < 80); }
+    CHECK(all > 100);
+    static uint8_t seen[ITEMS_MAX];
+    int twice = 0;
+    memset(seen, 0, sizeof seen);
+    for (int k = 0; k < PACK_MAX; k++) if (w.pack[k] >= 0) { twice += seen[w.pack[k]]++ || !w.item[w.pack[k]].used; for (int it = w.item[w.pack[k]].inside; it >= 0; it = w.item[it].next) twice += seen[it]++ || !w.item[it].used; }
+    CHECK(!twice);
+    printf("%d conversations\n", all);
+    world_close(&w);
+}
+
 /* Learns Kano the way a player does, then tries every door in the game. */
 static void test_magic(Game *g)
 {
@@ -96,7 +158,7 @@ static void test_magic(Game *g)
     CHECK(w.magic.known[10] && !w.magic.known[SPELL_KANO] && w.pack[SLOT_RIGHT] >= 0);
     world_go(&w, 1, 22, 26);
     CHECK(level_walkable(w.levels[1], 22, 26));
-    int slot = world_take(&w, 22, 26, -1);
+    int slot = ask_otto(&w);
     CHECK(slot >= 0 && item_page(&w, w.pack[slot]) == 6);
     magic_read(&w, w.pack[slot]);
     CHECK(w.magic.known[SPELL_KANO] && w.magic.hands[1] && w.magic.hands[3]);
@@ -305,6 +367,7 @@ static void original_saves(const char *folder)
     printf("%d saves from the original\n", n);
     for (int i = 0; i < n; i++) {
         CHECK(og_load(&w, folder, s[i].slot) == 0);
+        CHECK(w.story.name[0] && strlen(w.story.name) < HERO_NAME);
         CHECK(w.no == s[i].level && w.played == s[i].played && w.moved == 2);
         CHECK(level_walkable(w.levels[w.no], w.row, w.col) && w.levels[w.no]->known[w.row][w.col]);
         CHECK(((w.hx + 10) >> 5) == w.row && ((w.hy + 28) >> 5) == w.col);
@@ -462,10 +525,14 @@ int main(int argc, char **argv)
     CHECK(w.magic.points_max == 50 && world_load(&w, path) == 0);
     n0 = 0;
     for (int i = 0; i < PACK_MAX; i++) n0 += w.pack[i] >= 0;
+    w.story.var[5] = 7;
+    CHECK(world_save(&w, path) == 0);
+    w.story.var[5] = 0;
+    CHECK(world_load(&w, path) == 0 && w.story.var[5] == 7 && w.story.name[0]);
     CHECK(world_save(&w, path) == 0 && old_save(path, w.count, "RESUM01") == 0);
     CHECK(world_load(&w, path) == 0);
     for (int i = 0; i < PACK_MAX; i++) { n1 += w.pack[i] >= 0; CHECK(w.pack[i] < 0 || i < SLOT_HEAD || i >= SLOT_MORE); }
-    CHECK(n0 + !w.magic.known[SPELL_KANO] == n1); /* and Otto's parchment */
+    CHECK(n0 == n1);
     world_use(&w, 29, 1);
     FILE *f = fopen(path, "r+b");
     CHECK(f && !fseek(f, 5000, SEEK_SET) && fputc(77, f) == 77);
@@ -474,7 +541,7 @@ int main(int argc, char **argv)
     remove(path);
     world_close(&w);
     game_close(&g);
-    if (!game_open(&g, argv[1])) { test_magic(&g); test_speed(&g); test_fight(&g); game_close(&g); }
+    if (!game_open(&g, argv[1])) { test_talk(&g); test_magic(&g); test_speed(&g); test_fight(&g); game_close(&g); }
     if (!game_open(&g, argv[1])) { if (world_open(&w, &g) == 0) original_saves(argv[1]); world_close(&w); game_close(&g); }
     printf("%s\n", bad ? "FAILED" : "all rules ok");
     return bad != 0;

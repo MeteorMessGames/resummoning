@@ -9,6 +9,7 @@ int rules_new_item(World *w, int type);
 void rules_free_item(World *w, int item);
 void rules_put_item(World *w, int level, int row, int col, int item);
 void rules_weigh(World *w, int level, int row, int col, int by);
+void rules_script(World *w, int n);   /* a level's own script, as plates and levers run */
 void rules_open_gate(World *w, int row, int col);
 int rules_free_slot(const World *w);
 void rules_numbers(World *w, uint32_t id, int a, int b);  /* a message with one or two %d */

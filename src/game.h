@@ -10,6 +10,9 @@ typedef struct {
     uint8_t *init;              /* INIT: tuning numbers and picture bases */
     size_t init_len;
     int art_tiles, art_hero, art_npc, art_decor, art_icon, art_floor_item, art_worn, art_portrait, art_page, art_missile, art_held;
+    uint8_t *talks, *words;     /* INTERACT: what people say; KEYWORDS: what can be asked */
+    size_t talks_len, words_len;
+    int talk_text;              /* TEXT number of the first line */
     int start_level, start_row, start_col;
     uint8_t edge[20];           /* which wall ends each wall shape has */
     uint8_t body[10];           /* first body frame for each step */

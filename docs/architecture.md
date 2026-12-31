@@ -10,9 +10,10 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
 | `src/world.c` | rules: items, gates, plates, scripts, saves; `world_tick` is one step of the clock |
 | `src/magic.c` | rules: spells, bolts, runes, potions |
 | `src/monsters.c` | rules: creatures, fighting, armour, experience, missiles |
+| `src/talk.c` | rules: runs the conversation scripts; `World.talk` is the window to show, `World.story` what is saved |
 | `src/ogsave.c` | reads the original's saves (`docs/formats.md`) into a world |
 | `src/tween.c` | halfway pictures for walking creatures, made from the player's art at run time (Modern) |
-| `src/rules.h` | what the three rules files share |
+| `src/rules.h` | what the rules files share |
 | `src/hud.c` | the original's stone panel, drawn into 320x200 pixels |
 | `src/ui.c` | the item being carried, at any size |
 | `src/frame.c` | menus and boxes from the original's art: vine frame, black glass, blue outline |

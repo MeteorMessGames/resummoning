@@ -9,7 +9,7 @@
 enum { NAME_AT = 0x100, COUNT_AT = 0x132, LEVELS_AT = 0x134,
        NOW = 0x1832, LEVEL = 0x2347, HERO = 0x6D29, HERO_END = 0x704F, OG_ITEMS = 2000,
        NOW_SIZE = HERO - NOW, LEVEL_SIZE = HERO - LEVEL, HERO_SIZE = HERO_END - HERO, FILE_MAX = 1 << 20 };
-enum { SELF = 0x2325, CREATURE = 0x22, SQUARES = 0x306E, SQUARE_COUNT = 647, FALLING = 0x2131, KANO = 230 };
+enum { SELF = 0x2325, CREATURE = 0x22, SQUARES = 0x306E, SQUARE_COUNT = 647, FALLING = 0x2131, VARS = 0x1863, KINDS = 0x18C9, HOME = 0x20F1 };
 /* What an entry in the creature list is. */
 enum { IS_CREATURE = 2, IS_FLYING, IS_LADDER = 6, IS_SIGN, IS_WALL };
 
@@ -337,6 +337,20 @@ static void take_hero(Import *m)
     }
 }
 
+/* What was said and done. */
+static void take_story(Import *m)
+{
+    Story *s = &m->w->story;
+    memcpy(s->var, mem(m->f, VARS), sizeof s->var);
+    memcpy(s->home, mem(m->f, HOME), sizeof s->home);
+    for (int i = 0; i < STORY_KINDS && i < m->w->game->npc_count; i++) {
+        const uint8_t *k = mem(m->f, KINDS + i * 16), *was = creature_info(m->w, i);
+        s->npc[i] = (uint8_t)((k[14] & (NPC_MET | NPC_DEAD)) | ((was[14] & 8) && !(k[14] & 8) ? NPC_SILENT : 0));
+        if (k[1] != was[1]) s->face[i] = k[1];
+    }
+    snprintf(s->name, sizeof s->name, "%.*s", HERO_NAME - 1, (const char *)mem(m->f, HERO));
+}
+
 /* The original does not keep which parchments were read, only the signs. */
 static void read_pages(World *w, int16_t list)
 {
@@ -370,9 +384,7 @@ int og_load(World *w, const char *folder, int slot)
     take_pack(&m);
     land(&m);
     for (int i = 0; i < PACK_MAX; i++) if (n->pack[i] >= 0) { magic_read(n, n->pack[i]); read_pages(n, n->item[n->pack[i]].inside); }
-    int kano = 0;
-    for (int i = 0; i < ITEMS_MAX; i++) kano |= n->item[i].used && n->item[i].type == KANO;
-    if (!kano) magic_give_kano(n, 0); /* until there are conversations */
+    take_story(&m);
     n->say[0] = 0;
     n->small_pack = w->small_pack;
     n->moved = 2;

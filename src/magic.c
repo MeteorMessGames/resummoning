@@ -16,7 +16,7 @@ enum { TEXT_NO_POINTS = 0x29, TEXT_CLASS = 0x2A, TEXT_DOOR_RESISTS = 0x34, TEXT_
 /* INIT: 40 costs, 40 x 3 dice, 40 x 9 letters. */
 enum { INIT_COST = 0xA4F, INIT_DICE = 0xA77, INIT_SIGNS = 0xAEF };
 
-enum { FLASK = 7, KANO_PARCHMENT = 230, PAGE = 14, BEAT = 55 /* ticks in six seconds */ };
+enum { FLASK = 7, PAGE = 14, BEAT = 55 /* ticks in six seconds */ };
 enum { BOLT_FIRE = 4, BOLT_ARROW = 0, BOLT_POISON = 3, BOLT_LIGHTNING = 5, BOLT_KANO = 0xB, BOLT_ZAP = 0xE, BOLT_SLAY = 0x1A };
 
 static const uint8_t *info(const World *w, int item) { return object_info(w->game, w->item[item].type); }
@@ -73,17 +73,6 @@ void magic_starting_gear(World *w)
     give(w, SLOT_FEET, 36);
     give(w, SLOT_RIGHT, 97); /* falchion */
     w->say[0] = 0;
-}
-
-/* Otto (NPC 6) stands on level 1 at row 22, column 26 and gives this away. */
-void magic_give_kano(World *w, int in_pack)
-{
-    if (w->count < 2 || w->magic.known[SPELL_KANO]) return;
-    int it = rules_new_item(w, KANO_PARCHMENT), slot = in_pack ? rules_free_slot(w) : -1;
-    if (it < 0) return;
-    if (slot >= 0) w->pack[slot] = (int16_t)it;
-    else if (in_pack) rules_put_item(w, w->no, w->row, w->col, it);
-    else rules_put_item(w, 1, 22, 26, it);
 }
 
 int spell_signs(const World *w, int spell, uint8_t signs[SPELL_LEN])
@@ -460,7 +449,7 @@ static void burst(World *w, Bolt *b, int row, int col)
 /* CODE.2 0048:d3c1 */
 static void fly(World *w, Bolt *b)
 {
-    if (b->burst) { if (++b->burst > 5) b->live = 0; return; }
+    if (b->burst) { if (++b->burst > 4) b->live = 0; return; }
     if (++b->steps > 127) { b->burst = 1; return; }
     int by = b->dir == 1 || b->dir == 5 ? 4 : 8; /* straight up or down the screen */
     const int8_t *d = w->game->walls.dir[b->dir];

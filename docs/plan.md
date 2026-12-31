@@ -18,7 +18,7 @@
 - [x] Objects, gates, plates, levers, containers, signs
 - [x] Magic: parchments, memorising, casting, runes, potions
 - [x] Monsters and combat: done and approved; see `resume.md` for what is left to try on screen
-- [ ] Conversations and people
+- [x] Conversations and people
 - [ ] Character creation
 - [x] Loading the original's saves (`*.SAV`)
 - [ ] Sound and music

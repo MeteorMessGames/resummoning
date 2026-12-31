@@ -72,6 +72,11 @@ const char *game_open(Game *g, const char *folder)
     g->object_count = g->objects && n >= 19 ? word(g->objects, 0) : 0;
     if (g->object_count < 2 || g->object_count > 256 || n < 4 + 15 * (size_t)g->object_count) { game_close(g); return "OBJECTS is missing or damaged."; }
     g->object_text = word(g->objects, 1);
+    g->talks = slurp(folder, "INTERACT", &g->talks_len);
+    g->words = slurp(folder, "KEYWORDS", &g->words_len);
+    if (!g->talks || g->talks_len < 8 || g->talks_len < 4 + 4 * (size_t)word(g->talks, 0)) { game_close(g); return "INTERACT is missing or damaged."; }
+    if (!g->words || g->words_len < 8 || g->words_len < 2 + 2 * (size_t)word(g->words, 0)) { game_close(g); return "KEYWORDS is missing or damaged."; }
+    g->talk_text = word(g->talks, 1);
     g->npcs = slurp(folder, "NPC", &n);
     g->npc_count = g->npcs && n >= 18 ? word(g->npcs, 0) : 0;
     if (g->npc_count < 1 || g->npc_count > 256 || n < 2 + 16 * (size_t)g->npc_count) { game_close(g); return "NPC is missing or damaged."; }
@@ -90,6 +95,8 @@ void game_close(Game *g)
     free(g->init);
     free(g->objects);
     free(g->npcs);
+    free(g->talks);
+    free(g->words);
     archive_close(&g->res);
     archive_close(&g->levels);
     archive_close(&g->text);

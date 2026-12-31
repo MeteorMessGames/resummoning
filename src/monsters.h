@@ -44,6 +44,9 @@ void monsters_beat(struct World *w);                  /* every six seconds */
 const uint8_t *creature_info(const struct World *w, int id); /* 16-byte NPC record */
 int creature_flags(const struct World *w, const Creature *c);
 int creature_person(const struct World *w, const Creature *c); /* stands still and does not fight */
+int creature_talks(const struct World *w, const Creature *c);  /* somebody to have a conversation with */
+void creature_provoke(struct World *w, Creature *c);
+void creature_vanish(struct World *w, Creature *c);
 void creature_name(const struct World *w, const Creature *c, char *out, int n);
 void creature_square(const Creature *c, int *row, int *col);
 

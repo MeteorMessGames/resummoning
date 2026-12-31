@@ -173,7 +173,7 @@ int world_open(World *w, Game *g)
     }
     magic_start(w);
     monsters_start(w, 1);
-    magic_give_kano(w, 0);
+    story_start(w);
     return 0;
 }
 
@@ -343,6 +343,8 @@ static void switch_square(World *w, int how, int row, int col)
 void rules_open_gate(World *w, int row, int col) { switch_square(w, 0, row, col); }
 
 /* CODE.2 1f74:2872: script n is a count, then that many 5-byte commands. */
+void rules_script(World *w, int n) { run_script(w, n); }
+
 static void run_script(World *w, int n)
 {
     const Level *lv = world_level(w);
@@ -625,7 +627,8 @@ int world_save(const World *w, const char *path)
         ok = fwrite(l, sizeof *l, 1, f) == 1;
     }
     uint32_t played = (uint32_t)w->played; /* last, so that builds without it still read the rest */
-    ok = ok && fwrite(&played, sizeof played, 1, f) == 1;
+    uint32_t size = sizeof w->story;
+    ok = ok && fwrite(&played, sizeof played, 1, f) == 1 && fwrite(&size, sizeof size, 1, f) == 1 && fwrite(&w->story, size, 1, f) == 1;
     ok = ok && fseek(f, 0, SEEK_SET) == 0 && fwrite(&h, sizeof h, 1, f) == 1;
     ok = fclose(f) == 0 && ok;
     free(l);
@@ -660,8 +663,13 @@ int world_load(World *w, const char *path)
         ok = l && fread(l, sizeof *l, 1, f) == 1;
         if (ok) sum = mix(sum, l, sizeof *l);
     }
-    uint32_t played;
-    if (ok && fread(&played, sizeof played, 1, f) == 1) n->played = played; /* older saves end before it */
+    uint32_t played, size;
+    if (ok) story_start(n);
+    if (ok && fread(&played, sizeof played, 1, f) == 1) { /* older saves end before it, or before the conversations */
+        n->played = played;
+        if (fread(&size, sizeof size, 1, f) == 1) ok = fread(&n->story, size < sizeof n->story ? size : sizeof n->story, 1, f) == 1;
+        n->story.name[HERO_NAME - 1] = 0;
+    }
     fclose(f);
     ok = ok && sum == h.sum && h.row < (uint32_t)n->levels[h.no]->h && h.col < (uint32_t)n->levels[h.no]->w;
     if (!ok) { if (n) world_close(n); free(n); return -1; }
@@ -684,7 +692,7 @@ int world_load(World *w, const char *path)
         if (room >= 0) n->pack[room] = (int16_t)item;
         else append(n, &n->levels[n->no]->sq[n->row][n->col].items, item);
     }
-    if (version < 3) { magic_start(n); magic_give_kano(n, 1); }
+    if (version < 3) magic_start(n);
     if (version < 4) { /* their belongings are on the floor already, or taken */
         monsters_start(n, 0);
         for (int i = 0; i < ITEMS_MAX; i++) if (n->item[i].used) n->item[i].charges = item_wear(n, n->item[i].type);

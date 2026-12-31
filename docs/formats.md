@@ -97,6 +97,24 @@ bases in words 3 (pack) and 5 (floor) plus the icon number.
 | 13 | weapon class it is weak to |
 | 14-15 | flags: 4 peaceful, 0x10 leaves a body, 0x40 poisons, 0x80 bumps, 0x100 hostile, 0x200 flies, 0x400 immune, 0x800 gaze, 0x1000 never leaves, 0x2000 fireproof, 0x4000 grounded, 0x8000 cannot be poisoned |
 
+Byte 0 is also the number of the script in INTERACT, byte 1 the portrait; flag 8 can be talked to.
+The original changes flags in memory: 1 met before, 2 dead, and clears 8 for those who turn hostile.
+
+## KEYWORDS
+`u16 count` (254), `u16` offsets, then words ending in 0, sorted. The last is only an end mark.
+The hero's question for word k is TEXT entry (count of TEXT - 2 - k); it may be empty.
+
+## INTERACT
+`u16 count` (84), `u16` TEXT number of line 0 (370), `u32` offsets. Each entry: name (20 bytes), `u16` size, then `i16` codes.
+A rule is -2, test, numbers, -4, -3, actions, -4. The script ends with -1. The first rule that holds is followed.
+Tests: 4 first meeting, 5 start, 6 one of these words, 7 stop looking, 8 has these items, 9 variable a > b, 10 a = b, 11 a < b,
+12 creature kind dead, 13 health full, 14 at least n coins, 15 slot empty, 16 slot holds item type, 17 always.
+Actions: 18 say, 19 offer a word, 20 take an item, 21 end, 22 set variable, 23 add one, 24 give, 25 this person vanishes, 26 heal,
+27 clear the words, 28 printer, 29 effect (6: then travel to level 37), 30 turn hostile, 31 run a script of the level, 33 the ending,
+34 to 37 and 45, 46 the disk menu's, 38 picture, 39 say with another portrait, 40 go to rule n, 41 give a container with up to 5 things,
+42 travel back, 43 show a spell's signs (200 and up: one sign), 44 new portrait.
+In a line `@` is the hero's name, `*` marks a word to ask about, `!` first turns the portrait into picture 49.
+
 ## INIT (3210 bytes)
 Starts with `u16` art bases (word 3 pack icons, 4 worn gear, 5 floor items, 6 portraits,
 8 parchment pages, 9 hero, 11 tiles, 12 NPC, 13 decorations). At 0x1D: y, x on the figure for each worn picture.
@@ -120,7 +138,7 @@ The original's saves; read by `src/ogsave.c`, never written. Pieces of the game'
 | memory 0x6D29-0x704E: the hero | 0x326 |
 | items: 2000 x type, `u16` first thing inside or uses left, `u16` next item; type 0xFF is free | 10000 |
 
-Main addresses: 0x183E `u32` time played (109 clock ticks each), 0x1842 timers of spells and runes, 0x2131 things falling to
+Main addresses: 0x183E `u32` time played (109 clock ticks each), 0x1842 timers of spells and runes, 0x1863 conversation variables (98 bytes), 0x18C9 NPC records, 0x20F1 where to travel back to, 0x6D29 the hero's name, 0x2131 things falling to
 other levels (5 bytes: item, level, row, column), 0x2325 the hero and 0x2347 up to 99 creatures (0x22 bytes: x, y, +8 items, +10 what it is:
 2 creature, 3 flying, 4 boulder, 6 ladder, 7 sign, 8 magic wall, 9 gateway; +0x12 flags, +0x16 frame, +0x17 direction, +0x18 kind,
 +0x1E health), 0x306D their number, 0x306E squares (hash table, 647 x row, column, flags, first item, value), 0x3F98 level,
