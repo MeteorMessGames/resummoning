@@ -151,3 +151,11 @@ DS:0 is at file offset 0x25660. Wall reshaping: DS:0578 (3x15), DS:05A5 (18x10),
 DS:0659 (13).
 DS:082E spell on each parchment page. DS:0758 Liquify pairs (item, potion).
 DS:0ACE 12 x u16: hand signs that need a pause before the next.
+
+## F: faces and ready-made heroes
+
+`u16 faces` (42), `u16` first portrait (0), `u16` 49, `u16 ready` (3). Then 8 bytes for each face: looks the other way, four hair
+colours (they replace 0xE0 to 0xE3 in the hero's pictures), the face after a change of shape, the face somebody else with this
+portrait gets, woman. Then 35 bytes for each ready-made hero: name (26), face, six attributes, magic, weapon.
+In a save the hero's are at 0x6FCB (face), 0x6FCD (second), 0x6FCF (somebody else's), 0x6FD1 (bit 0 turned, bit 1 woman) and
+0x7037 (four colours, then the second face's four).

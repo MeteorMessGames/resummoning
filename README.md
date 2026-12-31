@@ -8,8 +8,8 @@ game (v1.2); the port reads its files directly.
 
 Status: early. You can explore the dungeon: archways, ladders, pits, gates, levers, pressure
 plates, key slots, signs, items, containers and worn gear work. Magic works, monsters fight and
-can be fought, people talk, and the game saves. There is no character creation, sound, intro or
-ending yet. Until there is character creation you are a beginning sorcerer called Wanderer. Enchanted worn gear only counts as armour.
+can be fought, people talk, and the game saves. A new game starts by making a hero. There is no sound,
+intro or ending yet. Enchanted worn gear only counts as armour.
 
 ## Controls
 - Move: WASD (Modern), arrow keys or numpad, or click (or hold) on the floor. How fast you go depends on your

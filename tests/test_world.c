@@ -1,4 +1,5 @@
 /* Usage: test_world <game folder>. Plays the rules without a window. */
+#include "../src/create.h"
 #include "../src/ogsave.h"
 #include "../src/rules.h"
 #include <stdio.h>
@@ -388,6 +389,121 @@ static void original_saves(const char *folder)
     CHECK(og_load(&w, "no such folder", 7) && w.no == no && w.count);
 }
 
+static int spend(Create *c)
+{
+    int gave = 0;
+    for (int i = 0; i < ATTRIBUTES; i++, create_key(c, KEY_DOWN)) for (int k = 0; k < MOST; k++) { int was = c->pool; create_key(c, KEY_RIGHT); gave += was - c->pool; }
+    return gave;
+}
+
+/* The ways to get attributes, both modes' screens from first to last, and what the hero then has. */
+static void test_create(Game *g, const char *path)
+{
+    static World w;
+    static uint8_t px[TALL_W * TALL_H], palette[768];
+    static const int arms[] = { 97, 106, 103, 110 }, first[] = { 0, 10, 20, 30 };
+    Screen s = { TALL_W, TALL_H, px };
+    uint32_t seed = 5;
+    Person p = { .name = "" };
+    CHECK(g->face_count == 42 && g->ready_count == 3);
+    for (int i = 0; i < 2000; i++) {
+        int pool = person_roll(&p, i % 3, &seed), low = MOST, high = 0;
+        for (int k = 0; k < ATTRIBUTES; k++) { if (p.attribute[k] < low) low = p.attribute[k]; if (p.attribute[k] > high) high = p.attribute[k]; }
+        CHECK(i % 3 == BY_CHANCE ? !pool && low >= 5 && high <= 20 : i % 3 == BY_POOL ? !high && pool >= 28 && pool <= 140 : low >= 2 && high <= 10 && pool >= 14 && pool <= 70);
+    }
+    Hud hud;
+    CHECK(hud_open(&hud, g) == 0);
+    for (int run = 0; run < 24; run++) {
+        Create c;
+        int classic = run < 12, magic = run % 4, weapon = (run / 2) % 4;
+        CHECK(create_open(&c, g, &hud, classic, (uint32_t)run) == 0);
+        s.h = create_height(&c);
+        if (classic) {
+            int seen = 0;
+            CHECK(c.step == STEP_TITLE);
+            create_key(&c, KEY_ENTER);
+            for (int n = 0; n < 4000 && c.step != STEP_FACE; n++) { create_draw(&c, &s, palette); create_tick(&c, 0.05); }
+            CHECK(c.step == STEP_FACE);
+            create_key(&c, run % 2 ? KEY_LEFT : KEY_RIGHT);
+            CHECK(c.who.face == (run % 2 ? 41 : 1));
+            create_mouse(&c, 160, 70);
+            create_click(&c, 0);
+            create_key(&c, KEY_ENTER);
+            CHECK(c.step == STEP_NAME);
+            create_type(&c, " Ad%*a");
+            create_type(&c, "xx");
+            create_key(&c, KEY_BACK);
+            create_draw(&c, &s, palette);
+            create_key(&c, KEY_ENTER);
+            CHECK(!strcmp(c.who.name, "Adax"));
+            create_key(&c, KEY_ESCAPE);
+            CHECK(c.step == STEP_WAY);
+            create_draw(&c, &s, palette);
+            create_key(&c, "rab"[run % 3]);
+            CHECK(c.step == STEP_POINTS);
+            create_draw(&c, &s, palette);
+            if (run % 3) {
+                int pool = c.pool;
+                create_key(&c, 'k');
+                CHECK(c.step == STEP_POINTS); /* not while there are points */
+                CHECK(spend(&c) == pool - c.pool);
+                if (c.pool) for (int i = 0; i < ATTRIBUTES; i++) CHECK(c.who.attribute[i] == MOST);
+                for (int i = 0; i < ATTRIBUTES; i++) create_key(&c, KEY_UP);
+                create_key(&c, KEY_LEFT);
+                CHECK(c.pool > 0);
+                create_key(&c, KEY_RIGHT);
+            }
+            create_key(&c, 'k');
+            for (; c.step != STEP_WEAPON && seen < 20; seen++) { create_draw(&c, &s, palette); create_key(&c, KEY_ENTER); }
+            for (int i = 0; i < weapon; i++) create_key(&c, KEY_RIGHT);
+            create_draw(&c, &s, palette);
+            create_key(&c, KEY_ENTER);
+            create_draw(&c, &s, palette);
+            create_key(&c, KEY_ENTER);
+            CHECK(c.step == STEP_MAGIC);
+            for (int i = 0; i < magic; i++) create_key(&c, KEY_DOWN);
+            create_draw(&c, &s, palette);
+            create_key(&c, KEY_ENTER);
+            CHECK(!c.result);
+            create_draw(&c, &s, palette);
+            create_key(&c, KEY_ENTER);
+        } else {
+            CHECK(c.step == STEP_SHEET);
+            create_draw(&c, &s, palette);
+            for (int i = 0; i < 2; i++) create_key(&c, KEY_BEFORE); /* round to Begin */
+            create_key(&c, KEY_ENTER);
+            CHECK(!c.result && c.pool > 0);
+            for (int i = 0; i < 2; i++) create_key(&c, KEY_NEXT);
+            c.who.magic = (uint8_t)magic;
+            c.who.weapon = (uint8_t)weapon;
+            for (int y = 0; y < SHEET_H; y += 3) for (int x = 0; x < TALL_W; x += 5) { create_mouse(&c, x, y); create_draw(&c, &s, palette); }
+            for (int i = 0; i < ATTRIBUTES; i++) for (int k = 0; k < 25; k++) { create_mouse(&c, 202, 94 + 11 * i); create_click(&c, 0); }
+            create_mouse(&c, 260, 185);
+            create_click(&c, 0);
+        }
+        CHECK(c.result == CREATE_DONE && c.who.name[0] && c.who.magic == magic && c.who.weapon == weapon);
+        CHECK(world_open(&w, g) == 0);
+        hero_make(&w, &c.who);
+        CHECK(w.item[w.pack[SLOT_RIGHT]].type == arms[weapon] && w.magic.known[first[magic]] && w.magic.skill[magic] == 1 && w.fight.skill[weapon] == 1);
+        CHECK(w.magic.skill[(magic + 1) % 4] == 0 && w.fight.skill[(weapon + 1) % 4] == 0);
+        CHECK(w.magic.health == 20 + c.who.attribute[STRENGTH] + c.who.attribute[ENDURANCE]);
+        int arrows = 0;
+        if (weapon == MISSILES) for (int i = w.item[w.pack[SLOT_BACK]].inside; i >= 0; i = w.item[i].next) arrows++;
+        CHECK(arrows == (weapon == MISSILES ? 4 : 0));
+        CHECK(hero_portrait(&w) == c.who.face && w.story.portrait != w.story.twin);
+        if (run % 12 == 3) {
+            Story was = w.story;
+            CHECK(world_save(&w, path) == 0);
+            memset(&w.story, 0, sizeof w.story);
+            CHECK(world_load(&w, path) == 0 && !memcmp(&was, &w.story, sizeof was));
+            remove(path);
+        }
+        world_close(&w);
+        create_close(&c);
+    }
+    hud_close(&hud);
+}
+
 int main(int argc, char **argv)
 {
     static Game g;
@@ -541,7 +657,7 @@ int main(int argc, char **argv)
     remove(path);
     world_close(&w);
     game_close(&g);
-    if (!game_open(&g, argv[1])) { test_talk(&g); test_magic(&g); test_speed(&g); test_fight(&g); game_close(&g); }
+    if (!game_open(&g, argv[1])) { test_talk(&g); test_magic(&g); test_speed(&g); test_fight(&g); test_create(&g, path); game_close(&g); }
     if (!game_open(&g, argv[1])) { if (world_open(&w, &g) == 0) original_saves(argv[1]); world_close(&w); game_close(&g); }
     printf("%s\n", bad ? "FAILED" : "all rules ok");
     return bad != 0;

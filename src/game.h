@@ -7,12 +7,16 @@ typedef struct {
     Archive res, levels, text;
     uint8_t palette[768];       /* 8-bit RGB */
     uint8_t map_palette[768];   /* the parchment map has its own */
+    uint8_t train_palette[768]; /* and so do the teachers in the story of a new hero */
     uint8_t *init;              /* INIT: tuning numbers and picture bases */
     size_t init_len;
     int art_tiles, art_hero, art_npc, art_decor, art_icon, art_floor_item, art_worn, art_portrait, art_page, art_missile, art_held;
     uint8_t *talks, *words;     /* INTERACT: what people say; KEYWORDS: what can be asked */
     size_t talks_len, words_len;
     int talk_text;              /* TEXT number of the first line */
+    uint8_t *faces;             /* F: faces to choose from, and heroes ready made */
+    int face_count, ready_count;
+    char *tale;                 /* the data part of CODE.1: what is said while a hero is made */
     int start_level, start_row, start_col;
     uint8_t edge[20];           /* which wall ends each wall shape has */
     uint8_t body[10];           /* first body frame for each step */
@@ -31,6 +35,8 @@ typedef struct {
 /* Returns NULL on success, or a message for the player. */
 const char *game_open(Game *g, const char *folder);
 void game_close(Game *g);
+/* One of the texts in CODE.1, by where the program keeps its address. Never NULL. */
+const char *game_tale(const Game *g, int at);
 const Image *game_image(Game *g, int id);
 /* The picture number of a creature's halfway steps, made from its art when first drawn (see tween.h). */
 static inline int game_tween(const Game *g, int id) { return (int)g->res.count + id; }
@@ -41,8 +47,8 @@ void draw_image(Screen *s, Game *g, int id, int frame, int x, int y);
 
 /* facing: 0 is one row up (up-right on screen), then clockwise. step: 0-5 walk. */
 /* step 6-8: attacking. The pictures are numbers from OBJECTS: body and helm as worn, then right and left hand, 0 empty. */
-typedef struct { int row, col; int dx, dy; int facing, step; int body, helm, held[2]; } Hero;
-enum { BARE_BODY = 0x26, BARE_HEAD = 2 };
+typedef struct { int row, col; int dx, dy; int facing, step; int body, helm, held[2]; const uint8_t *hair; } Hero; /* hair: the four colours it has, or NULL */
+enum { BARE_MAN = 0x25, BARE_BODY = 0x26, BARE_HEAD = 2 };
 
 /* A creature: its picture, where that goes in world pixels, and the square it stands on. */
 typedef struct { int x, y, art, frame, row, col; } Actor;

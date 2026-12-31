@@ -12,6 +12,11 @@ typedef struct {
     uint8_t face[STORY_KINDS];           /* portrait after a change, 0 for the one in NPC */
     char name[HERO_NAME];                /* the hero's */
     uint8_t home[3];                     /* level, row, column to be sent back to; row 0 for none */
+    /* What the hero looks like; all 0 for one from before heroes could be made. */
+    uint8_t made, portrait, second;      /* second: their portrait should they change shape */
+    uint8_t twin;                        /* what somebody else with the hero's portrait wears instead */
+    uint8_t woman, turned;               /* turned: the portrait looks the other way */
+    uint8_t hair[8];                     /* four colours, then those of the second */
 } Story;
 
 enum { TALK_NONE, TALK_SAY, TALK_HERO, TALK_AS, TALK_SIGNS, TALK_ASK }; /* AS: somebody else's portrait, in the hero's window */
@@ -31,6 +36,8 @@ typedef struct {
 } Talk;
 
 struct World;
+struct Person;
+int hero_portrait(const struct World *w);                /* added to the INIT base */
 void story_start(struct World *w);
 void talk_start(struct World *w, int id, int who);       /* waits its turn if somebody is talking */
 void talk_next(struct World *w);                         /* the window has been read */

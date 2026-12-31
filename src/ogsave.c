@@ -349,6 +349,15 @@ static void take_story(Import *m)
         if (k[1] != was[1]) s->face[i] = k[1];
     }
     snprintf(s->name, sizeof s->name, "%.*s", HERO_NAME - 1, (const char *)mem(m->f, HERO));
+    int face = u16(mem(m->f, 0x6FCB)), second = u16(mem(m->f, 0x6FCD)), twin = u16(mem(m->f, 0x6FCF)), about = u16(mem(m->f, 0x6FD1)), faces = m->w->game->face_count;
+    if (face >= faces || second >= faces || twin >= faces) return;
+    s->made = 1;
+    s->portrait = (uint8_t)face;
+    s->second = (uint8_t)second;
+    s->twin = (uint8_t)twin;
+    s->turned = about & 1;
+    s->woman = (about & 2) != 0;
+    memcpy(s->hair, mem(m->f, 0x7037), sizeof s->hair);
 }
 
 /* The original does not keep which parchments were read, only the signs. */

@@ -43,7 +43,7 @@ static void attribute_text(World *w, int id, int a)
     free(name);
 }
 
-/* CODE.2 1f74:5d88, for the character we use until there is a character generator. */
+/* CODE.2 1f74:5d88. An ordinary hero; create.c makes the player's own. */
 void magic_start(World *w)
 {
     Magic *m = &w->magic;
@@ -64,16 +64,30 @@ static void give(World *w, int slot, int type)
     magic_read(w, it);
 }
 
-void magic_starting_gear(World *w)
+/* CODE.2 1f74:5d88 */
+void magic_give_gear(World *w, int magic, int weapon, int clothes)
 {
+    static const uint8_t arms[] = { 97, 106, 103, 110 }, pages[CLASSES] = { 223, 229, 236, 244 };
     give(w, 0, 124); /* Apple of Vigor */
     give(w, 1, 1);   /* palimpsest */
-    give(w, 2, 229); /* a sorcerer's Sight Parchment */
-    give(w, SLOT_BODY, 14);
+    give(w, 2, pages[magic]);
+    give(w, SLOT_BODY, 14 + clothes);
     give(w, SLOT_FEET, 36);
-    give(w, SLOT_RIGHT, 97); /* falchion */
+    give(w, SLOT_RIGHT, arms[weapon]);
+    if (weapon == MISSILES) { /* a quiver with four arrows */
+        give(w, SLOT_BACK, 2);
+        for (int i = 0; i < 4 && w->pack[SLOT_BACK] >= 0; i++) {
+            Item *quiver = &w->item[w->pack[SLOT_BACK]];
+            int it = rules_new_item(w, 153);
+            if (it < 0) break;
+            w->item[it].next = quiver->inside;
+            quiver->inside = (int16_t)it;
+        }
+    }
     w->say[0] = 0;
 }
+
+void magic_starting_gear(World *w) { magic_give_gear(w, SORCERY, BLADES, 0); }
 
 int spell_signs(const World *w, int spell, uint8_t signs[SPELL_LEN])
 {

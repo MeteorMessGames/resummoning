@@ -12,6 +12,7 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
 | `src/monsters.c` | rules: creatures, fighting, armour, experience, missiles |
 | `src/talk.c` | rules: runs the conversation scripts; `World.talk` is the window to show, `World.story` what is saved |
 | `src/ogsave.c` | reads the original's saves (`docs/formats.md`) into a world |
+| `src/create.c` | making a hero: the rules, the story (Classic) and the sheet (Modern); draws and takes keys without a window |
 | `src/tween.c` | halfway pictures for walking creatures, made from the player's art at run time (Modern) |
 | `src/rules.h` | what the rules files share |
 | `src/hud.c` | the original's stone panel, drawn into 320x200 pixels |
@@ -24,9 +25,10 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
 
 ## Things to know
 - `World` holds the whole game state and is what a save contains. The save format is `RESUM04`, with the
-  seconds played in the last four bytes (missing in the first 04 files);
+  seconds played, the size of `Story` and `Story` itself at the end (missing in the first 04 files);
   01 to 03 still load. Changing `World`, `Magic` or `Fight` needs a new version and an upgrade path,
   and `old_save` in the test makes old files to check it.
+- `Story` may grow at its end without a new version. `World.talk` is not saved: quitting ends the conversation first.
 - `World.small_pack` is 1 in Classic. The rules use it where the modes differ.
 - `World.say` is the message to show. `settle` in `main.c` passes it on; short ones go along the top
   of the panel, long ones in a box.
@@ -51,6 +53,8 @@ function, named by linear address. In `work/helpers/`:
 | `python3 work/helpers/sheet2.py out.png ID...` | shows pictures from RESOURCE by number |
 | `bash work/helpers/fight.sh ...` | runs the port hidden, plays keys and clicks, saves screenshots |
 | `bash work/dos/run_ref.sh OUTDIR` | the same for the original in DOSBox |
+
+`work/helpers/lab/README.md` describes more: any scene on a hidden screen, scripts in words, saves, maps, DOSBox.
 
 `work/helpers/manual.txt` is the text of the manual. Addresses: linear a is 0x10480 + offset, b is
 0x1F740 + offset. In the `CODE.2` file, a is at 0x3880 + offset, b at 0x12B40 + offset, and data

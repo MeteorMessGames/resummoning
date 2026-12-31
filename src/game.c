@@ -20,6 +20,8 @@ static uint8_t *slurp(const char *folder, const char *name, size_t *n)
     return d;
 }
 
+enum { TALE_AT = 0x157B0, TALE_LEN = 0x3180 }; /* the data segment of CODE.1 */
+
 static int word(const uint8_t *p, int i) { return p[2 * i] | p[2 * i + 1] << 8; }
 
 const char *game_open(Game *g, const char *folder)
@@ -37,6 +39,7 @@ const char *game_open(Game *g, const char *folder)
     if (!c || n < 769) { free(c); game_close(g); return "COLORS is missing or damaged."; }
     for (int i = 0; i < 768; i++) g->palette[i] = (uint8_t)((c[1 + i] & 63) * 255 / 63);
     for (int i = 0; i < 768 && n >= 1537; i++) g->map_palette[i] = (uint8_t)((c[769 + i] & 63) * 255 / 63);
+    for (int i = 0; i < 768 && n >= 7 * 768 + 1; i++) g->train_palette[i] = (uint8_t)((c[1 + 6 * 768 + i] & 63) * 255 / 63);
     free(c);
     g->init = slurp(folder, "INIT", &g->init_len);
     if (!g->init || g->init_len != 3210) { game_close(g); return "INIT is missing, or is not from version 1.2."; }
@@ -68,6 +71,15 @@ const char *game_open(Game *g, const char *folder)
     for (int i = 0; i < 12; i++) g->joins[i] = word(code + DS + 0xace, i);
     memcpy(g->body, code + DS + 0x78a, sizeof g->body);
     free(code);
+    code = slurp(folder, "CODE.1", &n);
+    if (!code || n != 103438 || !(g->tale = calloc(1, TALE_LEN + 1))) { free(code); game_close(g); return "CODE.1 is missing, or is not from version 1.2."; }
+    memcpy(g->tale, code + TALE_AT, TALE_LEN);
+    free(code);
+    g->faces = slurp(folder, "F", &n);
+    g->face_count = g->faces && n >= 8 ? word(g->faces, 0) : 0;
+    g->ready_count = g->face_count ? word(g->faces, 3) : 0;
+    if (g->face_count < 1 || g->face_count > 80 || g->ready_count < 1 || n < 8 + 8 * (size_t)g->face_count + 35 * (size_t)g->ready_count) { game_close(g); return "F is missing or damaged."; }
+    for (int i = 0; i < g->ready_count; i++) if (g->faces[8 + 8 * g->face_count + 35 * i + 26] >= g->face_count) { game_close(g); return "F is missing or damaged."; }
     g->objects = slurp(folder, "OBJECTS", &n);
     g->object_count = g->objects && n >= 19 ? word(g->objects, 0) : 0;
     if (g->object_count < 2 || g->object_count > 256 || n < 4 + 15 * (size_t)g->object_count) { game_close(g); return "OBJECTS is missing or damaged."; }
@@ -86,6 +98,12 @@ const char *game_open(Game *g, const char *folder)
     return NULL;
 }
 
+const char *game_tale(const Game *g, int at)
+{
+    int to = word((const uint8_t *)g->tale + at, 0);
+    return to < TALE_LEN ? g->tale + to : "";
+}
+
 void game_close(Game *g)
 {
     if (g->cache)
@@ -97,6 +115,8 @@ void game_close(Game *g)
     free(g->npcs);
     free(g->talks);
     free(g->words);
+    free(g->tale);
+    free(g->faces);
     archive_close(&g->res);
     archive_close(&g->levels);
     archive_close(&g->text);
@@ -184,6 +204,20 @@ static void draw_held(Screen *s, Game *g, const Hero *h, int hand, int frame, in
     if (t[0] == layer) draw_image(s, g, g->art_held + art - 1, t[1], x + (int8_t)t[3], y + (int8_t)t[2]);
 }
 
+/* CODE.2 1f74:2e98: heads and clothes with the hero's own hair colours in place of 0xE0 to 0xE3. */
+static void draw_haired(Screen *s, Game *g, int part, int frame, int x, int y, const uint8_t *hair)
+{
+    const Image *im = game_image(g, g->art_hero + part);
+    if (!hair || part < 2 || part > 0x19) { draw_image(s, g, g->art_hero + part, frame, x, y); return; }
+    if (!im || frame < 0 || frame >= im->frames) return;
+    const uint8_t *src = im->pixels + (size_t)frame * im->w * im->h;
+    for (int i = 0; i < im->w * im->h; i++) {
+        int c = src[i], X = x + i % im->w, Y = y + i / im->w;
+        if (c == im->transparent || X < 0 || Y < 0 || X >= s->w || Y >= s->h) continue;
+        s->px[Y * s->w + X] = c >= 0xE0 && c <= 0xE3 ? hair[c - 0xE0] : (uint8_t)c;
+    }
+}
+
 /* CODE.2 1f74:2d13: legs, feet, body, head. */
 /* The art's first facing is straight up, one turn before direction 0. */
 static void draw_hero(Screen *s, Game *g, const Hero *h, int x, int y)
@@ -192,8 +226,8 @@ static void draw_hero(Screen *s, Game *g, const Hero *h, int x, int y)
     for (int i = 0; i < 2; i++) draw_held(s, g, h, i, f, 0, x, y);
     draw_image(s, g, g->art_hero, legs, x, y + 13);
     draw_image(s, g, g->art_hero + 1, legs, x, y + 18);
-    draw_image(s, g, g->art_hero + h->body, g->body[h->step] + d, x, y + 5);
-    draw_image(s, g, g->art_hero + h->helm, d, x + 8, y);
+    draw_haired(s, g, h->body, g->body[h->step] + d, x, y + 5, h->hair);
+    draw_haired(s, g, h->helm, d, x + 8, y, h->hair);
     for (int i = 0; i < 2; i++) draw_held(s, g, h, i, f, 1, x, y);
 }
 

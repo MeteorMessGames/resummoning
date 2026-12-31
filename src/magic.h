@@ -33,7 +33,8 @@ typedef struct {
 
 struct World;
 void magic_start(struct World *w);
-void magic_starting_gear(struct World *w);
+void magic_starting_gear(struct World *w); /* the ordinary hero's: a falchion and a sorcerer's parchment */
+void magic_give_gear(struct World *w, int magic, int weapon, int clothes);
 
 /* Hand signs of a spell, 0-11 each. Returns how many. */
 int spell_signs(const struct World *w, int spell, uint8_t signs[SPELL_LEN]);

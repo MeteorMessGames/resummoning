@@ -7,7 +7,7 @@
 | 3. Tools: Node, JDK, Ghidra, REA in `tools/` | done |
 | 4. Reference copy of the original in DOSBox | done |
 | 5. Decompile and map the code | done as needed; `CODE.2` best known, `CODE.1` and `V` little |
-| 6. Data readers | RESOURCE, TEXT, COLORS, LEVELS, OBJECTS, NPC, INIT done; INTERACT, KEYWORDS, saves, sounds left |
+| 6. Data readers | RESOURCE, TEXT, COLORS, LEVELS, OBJECTS, NPC, INIT, INTERACT, KEYWORDS, saves done; sounds left |
 | 7. First playable on Windows | done |
 | 8. Full game | see below |
 | 9. Modern controls | mostly done; key rebinding left |
@@ -17,9 +17,9 @@
 ## Step 8
 - [x] Objects, gates, plates, levers, containers, signs
 - [x] Magic: parchments, memorising, casting, runes, potions
-- [x] Monsters and combat: done and approved; see `resume.md` for what is left to try on screen
+- [x] Monsters and combat: done and approved
 - [x] Conversations and people
-- [ ] Character creation
+- [x] Character creation
 - [x] Loading the original's saves (`*.SAV`)
 - [ ] Sound and music
 - [ ] Intro and ending

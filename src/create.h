@@ -1,0 +1,54 @@
+/* Making a new hero: the rules of it, and its screens. Knows nothing about windows.
+ * Classic tells the original's story (CODE.1); Modern has everything on one sheet. */
+#ifndef CREATE_H
+#define CREATE_H
+#include "hud.h"
+
+enum { MOST = 20 }; /* an attribute can not start higher */
+enum { BY_CHANCE, BY_POOL, BY_BOTH }; /* the original's three ways to get attributes */
+
+/* As in the player's file F. */
+typedef struct Person { char name[HERO_NAME]; uint8_t face, attribute[ATTRIBUTES], magic, weapon; } Person;
+
+/* Rolls attributes. Returns how many points there are left to give out. */
+int person_roll(Person *p, int way, uint32_t *seed);
+void person_ready(const Game *g, int i, Person *p); /* one of those the game came with */
+int person_woman(const Game *g, const Person *p);
+void person_name(const Game *g, Person *p, uint32_t *seed); /* one of the original's names, if they have none */
+/* Turns the ordinary hero of world_open() into this one, with what they start with. */
+void hero_make(World *w, const Person *p);
+
+enum { STEP_TITLE, STEP_READY, STEP_TOLD, STEP_FACE, STEP_NAME, STEP_WAY, STEP_POINTS, STEP_WEAPON, STEP_MAGIC, STEP_SHEET };
+enum { CREATE_GOING, CREATE_DONE, CREATE_LEFT, CREATE_RESTORE };
+enum { TALL_W = 320, TALL_H = 400, SHEET_H = 200 }; /* Classic's pixels are half as high as they are wide */
+enum { KEY_ENTER = 1, KEY_ESCAPE, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_BACK, KEY_NEXT, KEY_BEFORE };
+
+typedef struct {
+    Game *game;
+    const Hud *hud;
+    Image big;
+    uint8_t big_w[128];
+    int classic, step, at;      /* at: the chosen line, or -1 */
+    int page;                   /* STEP_TOLD: which part of the story */
+    double left;                /* seconds until it goes on by itself */
+    int method, pool, line;     /* line: the attribute being changed */
+    int ready;                  /* STEP_READY: which one */
+    int x, y, pointing;         /* the mouse, in the picture's pixels; pointing: it moved last, not the keys */
+    int result;
+    double blink;
+    uint32_t seed;
+    uint8_t least[ATTRIBUTES];  /* points can not be taken from what was rolled */
+    Person who;
+} Create;
+
+int create_open(Create *c, Game *g, const Hud *hud, int classic, uint32_t seed); /* 0 on success */
+void create_close(Create *c);
+int create_height(const Create *c);
+void create_draw(Create *c, Screen *s, uint8_t palette[768]);
+void create_tick(Create *c, double dt);
+/* A KEY_ value or a small letter. */
+void create_key(Create *c, int key);
+void create_type(Create *c, const char *text); /* only matters while a name is being typed */
+void create_mouse(Create *c, int x, int y);
+void create_click(Create *c, int right);
+#endif

@@ -200,7 +200,8 @@ static int choose(World *w, int from)
 
 static int face_of(const World *w, int id)
 {
-    return w->story.face[id] ? w->story.face[id] : creature_info(w, id)[1];
+    int face = w->story.face[id] ? w->story.face[id] : creature_info(w, id)[1];
+    return w->story.made && face == w->story.portrait ? w->story.twin : face; /* CODE.2 0048:92a1 */
 }
 
 /* One action. 1 if it opened a window. */
@@ -349,9 +350,12 @@ int talk_signs(const World *w, uint8_t signs[8])
     return 1;
 }
 
+enum { OLD_PORTRAIT = 83 };
+int hero_portrait(const World *w) { return w->story.made ? w->story.portrait : OLD_PORTRAIT; }
+
 void story_start(World *w)
 {
     memset(&w->story, 0, sizeof w->story);
     memset(&w->talk, 0, sizeof w->talk);
-    snprintf(w->story.name, sizeof w->story.name, "Wanderer"); /* until there is a character generator */
+    snprintf(w->story.name, sizeof w->story.name, "Wanderer"); /* for saves from before heroes had names */
 }

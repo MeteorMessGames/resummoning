@@ -1,5 +1,6 @@
 /* Resummoning: window, controls and the walk-around loop. */
 #define _XOPEN_SOURCE 700
+#include "create.h"
 #include "ogsave.h"
 #include "rules.h"
 #include "ui.h"
@@ -62,6 +63,8 @@ typedef struct {
     double slide_was;
     int sliding, slide_from;              /* dragging the panel by its top edge */
     int menu_open, menu_at;
+    Create create;                        /* a new hero is being made: the game waits */
+    int creating, no_game;                /* no_game: there is nothing to go back to or save yet */
     int asking;                           /* Classic: "Start a new game (Y/N) ?" is up, in place of the menu */
     char folder[1024];                    /* the player's copy of the game */
     OgSave old[OG_SLOTS];                 /* the original's saves, while their list is open */
@@ -158,7 +161,7 @@ static void toast(App *a, const char *s)
 static int save_game(App *a, const char *name)
 {
     char path[1200];
-    if (!a->keep || a->world.fight.dead) return -1;
+    if (!a->keep || a->no_game || a->world.fight.dead) return -1;
     config_file(path, sizeof path, name);
     int bad = world_save(&a->world, path);
     if (bad) toast(a, "The game could not be saved.");
@@ -284,14 +287,18 @@ static void settle(App *a)
 
 static const World *walls_of; /* for open_square() */
 
-static int new_game(App *a)
+/* who: the player's own hero, or NULL for the ordinary one. */
+static int new_game(App *a, const Person *who)
 {
     world_close(&a->world);
     if (world_open(&a->world, &a->game)) return -1;
     a->world.small_pack = a->classic;
     a->drag = -1;
     walls_of = &a->world;
-    magic_starting_gear(&a->world);
+    if (who) {
+        a->world.seed = (uint32_t)time(NULL) ^ SDL_GetTicks();
+        hero_make(&a->world, who);
+    } else magic_starting_gear(&a->world);
     world_go(&a->world, a->game.start_level, a->game.start_row, a->game.start_col);
     a->world.moved = 2;
     a->hero.facing = 1;
@@ -1767,6 +1774,16 @@ static void draw_old(App *a)
     plate_show(a, x, y, k);
 }
 
+/* The old game stays as it is until the new hero is ready. */
+static void create_start(App *a)
+{
+    if (create_open(&a->create, &a->game, &a->hud, a->classic, (uint32_t)time(NULL) ^ SDL_GetTicks())) { a->quit = 1; return; }
+    a->creating = 1;
+    a->path_len = 0;
+    a->fire = a->throwing = 0;
+    SDL_ShowCursor(!a->classic); /* the original has its own pointer there */
+}
+
 static void menu_do(App *a, int i)
 {
     switch (i) {
@@ -1779,8 +1796,7 @@ static void menu_do(App *a, int i)
     case M_NEW:
         if (a->classic && !a->asking) { a->asking = 1; break; }
         a->asking = a->menu_open = 0;
-        if (new_game(a)) a->quit = 1;
-        else toast(a, a->classic ? "A new game. Load in the menu brings back your last F5 save." : "A new game. F9 brings back your last F5 save.");
+        create_start(a);
         break;
     case M_QUIT: a->quit = 1; break;
     }
@@ -2026,8 +2042,10 @@ static int look(const World *w, int slot, int bare)
 static void dress(App *a)
 {
     const World *w = &a->world;
-    a->hero.body = look(w, SLOT_BODY, BARE_BODY);
-    a->hero.helm = look(w, SLOT_HEAD, BARE_HEAD);
+    const Story *s = &w->story;
+    a->hero.body = look(w, SLOT_BODY, s->made && !s->woman ? BARE_MAN : BARE_BODY);
+    a->hero.helm = look(w, SLOT_HEAD, BARE_HEAD) + s->woman; /* each has one with a woman's hair after it */
+    a->hero.hair = s->made ? s->hair : NULL;
     a->hero.held[0] = look(w, SLOT_RIGHT, 0);
     a->hero.held[1] = look(w, SLOT_LEFT, 0);
 }
@@ -2256,6 +2274,82 @@ static SDL_FRect death_box(App *a, int part)
     return on_window(x, y, k, part ? (SDL_Rect){ 44, 45, 120, 14 } : (SDL_Rect){ 0, 0, 26 * 8, 9 * 8 });
 }
 
+static SDL_Rect create_spot(const App *a)
+{
+    int rw, rh;
+    SDL_GetRendererOutputSize(a->ren, &rw, &rh);
+    int w = rw * PANEL_H < rh * PANEL_W ? rw : rh * PANEL_W / PANEL_H, h = w * PANEL_H / PANEL_W;
+    return (SDL_Rect){ (rw - w) / 2, (rh - h) / 2, w, h };
+}
+
+static void draw_create(App *a)
+{
+    enum { SHARP = 4 }; /* drawn larger first, so that uneven sizes only soften the edges */
+    int h = create_height(&a->create);
+    uint8_t palette[768];
+    Screen *s = plate(a, TALL_W, h);
+    if (a->quit) return;
+    create_draw(&a->create, s, palette);
+    SDL_Texture *t = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, TALL_W * SHARP, h * SHARP);
+    void *px;
+    int pitch;
+    SDL_SetRenderDrawColor(a->ren, 0, 0, 0, 255);
+    SDL_RenderClear(a->ren);
+    if (!t) return;
+    if (SDL_LockTexture(t, NULL, &px, &pitch) == 0) {
+        for (int y = 0; y < h * SHARP; y++)
+            for (int x = 0; x < TALL_W * SHARP; x++) {
+                int v = s->px[y / SHARP * s->w + x / SHARP];
+                const uint8_t *p = palette + (v == CLEAR ? 0 : v * 3);
+                ((uint32_t *)((char *)px + y * pitch))[x] = v == CLEAR ? 0xFF000000u : 0xFF000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+            }
+        SDL_UnlockTexture(t);
+    }
+    SDL_Rect to = create_spot(a);
+    SDL_SetTextureScaleMode(t, SDL_ScaleModeLinear);
+    SDL_RenderCopy(a->ren, t, NULL, &to);
+    SDL_DestroyTexture(t);
+}
+
+static void create_point(App *a, int button)
+{
+    SDL_Rect r = create_spot(a);
+    if (r.w < 1 || r.h < 1) return;
+    create_mouse(&a->create, (a->mx - r.x) * TALL_W / r.w, (a->my - r.y) * create_height(&a->create) / r.h);
+    if (button == SDL_BUTTON_LEFT || button == SDL_BUTTON_RIGHT) create_click(&a->create, button == SDL_BUTTON_RIGHT);
+}
+
+static void create_press(App *a, SDL_Keysym k)
+{
+    static const int32_t keys[][2] = { { SDLK_RETURN, KEY_ENTER }, { SDLK_KP_ENTER, KEY_ENTER }, { SDLK_ESCAPE, KEY_ESCAPE }, { SDLK_UP, KEY_UP }, { SDLK_DOWN, KEY_DOWN },
+        { SDLK_LEFT, KEY_LEFT }, { SDLK_RIGHT, KEY_RIGHT }, { SDLK_BACKSPACE, KEY_BACK }, { SDLK_KP_PLUS, '+' }, { SDLK_KP_MINUS, '-' } };
+    if (k.sym == SDLK_F11 || (k.sym == SDLK_RETURN && (k.mod & KMOD_ALT))) { set_full(a); return; }
+    if (k.sym == SDLK_TAB) { create_key(&a->create, k.mod & KMOD_SHIFT ? KEY_BEFORE : KEY_NEXT); return; }
+    for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) if (k.sym == keys[i][0]) { create_key(&a->create, keys[i][1]); return; }
+    if (k.sym > ' ' && k.sym < 127) create_key(&a->create, k.sym);
+}
+
+/* Goes on once the hero is ready, or the player thinks better of it. */
+static void create_end(App *a)
+{
+    int how = a->create.result;
+    Person who = a->create.who;
+    a->create.result = CREATE_GOING;
+    if (how == CREATE_GOING) return;
+    if (how == CREATE_RESTORE && load_game(a, "quick.sav") && load_game(a, "auto.sav")) return; /* nothing to restore */
+    a->creating = 0;
+    create_close(&a->create);
+    SDL_ShowCursor(1);
+    a->hold = 0.3;
+    if (how == CREATE_LEFT) { a->quit = a->no_game; return; }
+    a->no_game = 0;
+    if (how == CREATE_RESTORE) { toast(a, "Game loaded."); return; }
+    if (new_game(a, &who)) { a->quit = 1; return; }
+    a->page[0] = 0;
+    if (a->classic) toast(a, "Arrow keys or click to move. Esc opens the menu.");
+    else toast(a, "WASD or click to move. E to use, I for your pack and gear, F10 for spells, M for the map, Esc for the menu.");
+}
+
 static void draw_death(App *a)
 {
     int x, y, k = menu_spot(a, 26 * 8, 9 * 8, &x, &y);
@@ -2274,6 +2368,7 @@ static void draw(App *a)
     double cx, cy;
     void *px;
     resize(a);
+    if (a->creating) { draw_create(a); return; }
     if (!a->tex) return;
     camera(a, &cx, &cy);
     if (a->trace) printf("%.3f %.3f %d %d %.3f %.3f\n", (a->col - a->row) * 32, (a->col + a->row) * 16, a->hero.facing, a->hero.step, cx, cy);
@@ -2490,7 +2585,14 @@ static void talk_show_plate(App *a, int x, int y)
 
 static void talk_face(App *a, Screen *s, int face, int x, int y)
 {
-    frame_picture(s, &a->game, a->game.art_portrait + (face < 0 ? HERO_PORTRAIT : face), x, y);
+    int hero = face < 0;
+    const Image *im = game_image(&a->game, a->game.art_portrait + (hero ? hero_portrait(&a->world) : face));
+    if (!im) return;
+    int back = hero && a->world.story.turned; /* the hero looks at who they talk to */
+    for (int i = 0; i < im->w * im->h * im->frames; i++) {
+        int v = im->pixels[i], X = x + (back ? im->w - 1 - i % im->w : i % im->w), Y = y + i / im->w;
+        if (v != im->transparent && X >= 0 && Y >= 0 && X < s->w && Y < s->h) s->px[Y * s->w + X] = (uint8_t)v;
+    }
 }
 
 static void talk_cursor(Screen *s, int x, int y)
@@ -2714,7 +2816,7 @@ static void come_back(App *a)
         if (!stat(p[i], &st)) when[i] = st.st_mtime;
     }
     int first = when[1] > when[0];
-    if ((!when[first] || load_game(a, name[first])) && (!when[!first] || load_game(a, name[!first])) && new_game(a)) a->quit = 1;
+    if ((!when[first] || load_game(a, name[first])) && (!when[!first] || load_game(a, name[!first]))) create_start(a);
 }
 
 /* ---- Classic: the pack from the keyboard. CODE.2 0048:f130 ---- */
@@ -3107,14 +3209,14 @@ int main(int argc, char **argv)
     resize(&a);
     a.panel = SDL_CreateTexture(a.ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, PANEL_W, PANEL_H);
     a.memo = SDL_CreateTexture(a.ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, MEMO_W, MEMO_H);
-    if (!a.panel || !a.memo || hud_open(&a.hud, &a.game) || font_load(&a.game.res, 0, &a.big, a.big_w) || ui_open(&a.ui, a.ren, &a.game) || new_game(&a)) {
+    if (!a.panel || !a.memo || hud_open(&a.hud, &a.game) || font_load(&a.game.res, 0, &a.big, a.big_w) || ui_open(&a.ui, a.ren, &a.game) || new_game(&a, NULL)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Resummoning", "The game files could not be read, or there is not enough memory.", a.win);
         SDL_Quit();
         return 1;
     }
     if (at[0] >= 0) { world_go(&a.world, at[0], at[1], at[2]); settle(&a); }
     else if (a.keep && !load_game(&a, "auto.sav")) toast(&a, "Welcome back. Esc opens the menu.");
-    else toast(&a, a.classic ? "Arrow keys or click to move. Esc opens the menu." : "WASD or click to move. E to use, I for your pack and gear, F10 for spells, M for the map, Esc for the menu.");
+    else if (a.keep) { a.no_game = 1; create_start(&a); }
 
     Uint64 last = SDL_GetPerformanceCounter();
     SDL_RendererInfo info;
@@ -3123,6 +3225,13 @@ int main(int argc, char **argv)
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) a.quit = 1;
+            else if (a.creating && a.create.result) ; /* made up their mind already */
+            else if (a.creating && e.type == SDL_KEYDOWN && (!e.key.repeat || e.key.keysym.sym != SDLK_RETURN)) create_press(&a, e.key.keysym);
+            else if (a.creating && e.type == SDL_TEXTINPUT) create_type(&a.create, e.text.text);
+            else if (a.creating && e.type == SDL_MOUSEMOTION) { mouse_at(&a, e.motion.x, e.motion.y); create_point(&a, 0); }
+            else if (a.creating && e.type == SDL_MOUSEBUTTONDOWN) { mouse_at(&a, e.button.x, e.button.y); create_point(&a, e.button.button); }
+            else if (a.creating && e.type == SDL_DROPFILE) SDL_free(e.drop.file);
+            else if (a.creating && e.type != SDL_WINDOWEVENT) ;
             else if (e.type == SDL_KEYDOWN && (!e.key.repeat || a.packing || (a.talk_open && e.key.keysym.sym == SDLK_BACKSPACE))) on_key(&a, e.key.keysym);
             else if (e.type == SDL_TEXTINPUT && a.talk_open) talk_type(&a, e.text.text);
             else if (e.type == SDL_KEYUP) on_key_up(&a, e.key.keysym);
@@ -3159,12 +3268,12 @@ int main(int argc, char **argv)
         last = now;
         if (dt > 0.05) dt = 0.05;
         a.hold -= dt;
-        if ((SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) && a.hold <= 0 && a.drag < 0 && !a.sliding && !a.map_open && !a.memo_open && !a.menu_open && !a.page[0] && !a.talk_open) {
+        if (a.creating) { create_tick(&a.create, dt); create_end(&a); }
+        if (!a.creating && (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) && a.hold <= 0 && a.drag < 0 && !a.sliding && !a.map_open && !a.memo_open && !a.menu_open && !a.page[0] && !a.talk_open) {
             click(&a, 0); /* keep following a held button */
             a.hold = 0.1;
         }
-        update(&a, dt);
-        talk_open(&a);
+        if (!a.creating) { update(&a, dt); talk_open(&a); }
         draw(&a);
         if (shot && --frames <= 0) {
             int w, h;

@@ -244,7 +244,7 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
     char s[160];
     memset(h->px, 0, sizeof h->px);
     put(h, game_image(gm, ART_PANEL), 0, 0, 0);
-    put(h, game_image(gm, g->art_portrait + HERO_PORTRAIT), 0, 2, 18);
+    put(h, game_image(gm, g->art_portrait + hero_portrait(w)), 0, 2, 18);
     put(h, game_image(gm, ART_HILTS), 0, 52, 18);
     put(h, game_image(gm, ART_HILTS), 1, 89, 18);
     const Magic *m = &w->magic;

@@ -3,7 +3,7 @@
 #define HUD_H
 #include "world.h"
 
-enum { PANEL_W = 320, PANEL_H = 200, PANEL_MIN = 72, HERO_PORTRAIT = 83 /* added to the INIT base */ };
+enum { PANEL_W = 320, PANEL_H = 200, PANEL_MIN = 72 };
 
 typedef struct {
     Image font;

@@ -36,10 +36,11 @@ switch that puts the original's behaviour back.
 
 ## Where things stand
 Done: data readers, drawing, walking, doors, levers, plates, items, containers, worn gear, magic,
-the character panel, map, saves, Modern/Classic switch, monsters and fighting.
+the character panel, map, saves, the original's saves, Modern/Classic switch, monsters and fighting, conversations.
 
-**Git state:** everything up to conversations and Classic's Y/N question is committed and pushed, and was delivered
-to the Windows desktop and the laptop on 2026-12-31; nobody has said yet how it runs there.
+**Git state:** everything up to character creation is committed and pushed. Conversations and Classic's Y/N question were
+the last delivered, to the Windows desktop and the laptop on 2026-12-31. It has not been started there yet; the older builds are kept beside it.
+No mockup is waiting for an answer.
 
 The mockup (link in `work/local-notes.md`) has seven real frames. The owner asked for the roll text in
 Modern too; it is in.
@@ -67,8 +68,14 @@ The port's own screens use the original's art and lettering (`src/frame.c`, appr
 underlined choices in Classic and a list in Modern, first letters work in both; the saves list, death box, parchment map,
 labels, hints and quick slots follow the same style. The map no longer marks levers and keyholes, as in the original.
 
-The original's saves load from the menu (`src/ogsave.c`, approved). Not carried over: face, boulders,
+The original's saves load from the menu (`src/ogsave.c`, approved). Not carried over: boulders,
 gateways, spells in the air. Writing the original's format is not planned.
+
+Conversations (approved): `src/talk.c` runs the player's scripts, `World.talk` is the window to show and `World.story` what is
+remembered and saved. Classic has the original's windows and word list. Modern keeps the last speech up with the topics, a line
+to type on and Goodbye under it. A click on a person or C talks, in Modern also E beside them. Escape in Classic loses what
+was still to be given, as in the original; Modern hands it over. The Rusted Blade, WarMonger and the Decanter speak by
+themselves. In Classic, New game asks "Start a new game (Y/N) ?" in the original's red bar (approved).
 
 Not tried on real Windows: Alt+F4 no longer closing the game, and the Sticky Keys question staying away.
 
@@ -77,14 +84,18 @@ Not tried on real Windows: Alt+F4 no longer closing the game, and the Sticky Key
    Not tried on real Windows since combat went in.
 2. Left over from conversations (`src/talk.c`, the "Conversations" part of `src/main.c`; look approved): the pictures of the
    effects people cast (action 29), the ending, and talks that start by themselves other than the swords' and the Decanter's
-   (palimpsest, Shadow Weaver, Guardian Swords, gear put on). The hero is "Wanderer" until step 3.
-3. Character creation (now everyone starts as the same beginning sorcerer).
+   (palimpsest, Shadow Weaver, Guardian Swords, gear put on).
+3. **Character creation: done**, approved by the owner on 2026-12-31. Not yet on the owner's computers.
+   Classic is the original's council story and its Select Character sheet; Modern is one sheet. Same rules in both (`src/create.c`).
+   Left out: the scenes that only play by themselves (the fortress before the council, ambush, battle, farewell, Watch Opening).
 
 ## Known gaps
 - Powers of enchanted worn gear (amulets and so on, effects 128 and up) do nothing apart from their armour
   value and the speed that footwear and the Shield of Swiftness give.
-- Gaze attacks (creature flag 0x800) are missing.
-- Starting with skill 1 in blades is a guess; character creation will settle it.
+- Gaze attacks (creature flag 0x800, kills unless the Mirror's power protects) are missing.
+- Boulders and gateways are missing. Level scripts 5 to 9, which need them, do nothing.
+- Starting skills are settled: 1 in the chosen weapon and 1 in the chosen magic, nothing else (CODE.2 1f74:5d88).
+- An effect that swaps the hero to their second face and sex (1f74:6492) is missing; saves already hold both faces.
 - In both modes the roll text names the damage before the hero's armour, so it can be higher than
   the number in the star.
 
@@ -105,7 +116,8 @@ printf 'wait .3\nclick 705 320\nwait 3\nshot 1\n' | bash work/helpers/fight.sh m
 ```
 That is mode (m or c), display number, name, level, row, column, wear armour (1 or 0) and
 optionally health. Pictures go to `work/shots/`. Level 3 row 15 column 51 has three skeletons;
-level 1 row 22 column 27 is beside Isadore.
+level 1 row 22 column 27 is beside Isadore. For any other place, creature, gear or conversation use the tools described in
+`work/helpers/lab/README.md`.
 
 ## Working habits that paid off
 - Take rules, numbers and timing from the original's code, never from memory. Early guesses about
