@@ -21,4 +21,5 @@ development files in `tools/sdl2-win`:
     cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/mingw64.cmake
     cmake --build build-win
 
-Put `SDL2.dll` beside `resummoning.exe`. It asks for your game folder once.
+Put `SDL2.dll` beside `resummoning.exe`. It uses a `SUMMON` folder
+beside it if there is one, and otherwise asks for your game folder once.

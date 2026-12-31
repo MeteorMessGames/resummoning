@@ -354,7 +354,17 @@ int main(int argc, char **argv)
         SDL_Quit();
         return 1;
     }
-    if (!folder[0]) load_folder(folder, sizeof folder);
+    if (!folder[0]) { /* a SUMMON folder beside the program wins, then the last one used */
+        char *base = SDL_GetBasePath();
+        snprintf(folder, sizeof folder, "%sSUMMON", base ? base : "");
+        SDL_free(base);
+        if (!game_open(&a.game, folder)) {
+            game_close(&a.game);
+        } else {
+            folder[0] = 0;
+            load_folder(folder, sizeof folder);
+        }
+    }
     const char *err = folder[0] ? game_open(&a.game, folder) : NULL;
     while (!folder[0] || err) {
         if (shot) { fprintf(stderr, "%s\n", err ? err : "No game folder."); SDL_Quit(); return 1; }
