@@ -147,6 +147,30 @@ int main(int argc, char **argv)
     printf("level 1: %d squares opened up by playing\n", squares);
     CHECK(squares > 170);
 
+    /* Wearing: things only go where they belong, two-handed weapons empty the other hand. */
+    World *q = &w;
+    int no0 = w.no, r0 = w.row, c0 = w.col;
+    int16_t pack0[PACK_MAX];
+    memcpy(pack0, w.pack, sizeof pack0);
+    memset(w.pack, -1, sizeof w.pack);
+    int kinds[] = { 27, 97, 103, 153, 2, 93 }; /* coif, falchion, spear, arrow, quiver, shield */
+    for (int i = 0, k = 0; i < ITEMS_MAX && k < 6; i++)
+        if (!w.item[i].used) { w.item[i] = (Item){ (uint8_t)kinds[k], 1, 0, -1, -1 }; w.pack[k++] = (int16_t)i; }
+    int ids[6]; for (int i = 0; i < 6; i++) ids[i] = w.pack[i];
+    CHECK(!world_place(q, 0, SLOT_BODY) && w.pack[0] == ids[0]);
+    CHECK(world_wear(q, 0) && w.pack[SLOT_HEAD] == ids[0] && w.pack[0] < 0);
+    CHECK(world_wear(q, 1) && w.pack[SLOT_RIGHT] == ids[1]);
+    CHECK(world_wear(q, 5) && w.pack[SLOT_LEFT] == ids[5]);
+    CHECK(world_wear(q, 2) && w.pack[SLOT_RIGHT] == ids[2] && w.pack[SLOT_LEFT] < 0);
+    CHECK(world_wear(q, 4) && w.pack[SLOT_BACK] == ids[4]);
+    CHECK(world_place(q, 3, SLOT_BACK) && w.item[ids[4]].inside == ids[3]);
+    int left = 0;
+    for (int i = 0; i < PACK_MAX; i++) if (w.pack[i] >= 0) { left++; w.item[w.pack[i]].used = 0; }
+    CHECK(left == 5); /* the arrow is in the quiver, nothing lost */
+    w.item[ids[3]].used = 0;
+    memcpy(w.pack, pack0, sizeof pack0);
+    w.no = no0; w.row = r0; w.col = c0; w.say[0] = 0;
+
     /* Saving brings back exactly the same world; a damaged save is refused. */
     char path[1200];
     snprintf(path, sizeof path, "%s", argc > 2 ? argv[2] : "test.save");
@@ -157,6 +181,14 @@ int main(int argc, char **argv)
     CHECK(world_open(&w, &g) == 0 && world_load(&w, path) == 0);
     CHECK(w.no == 1 && w.row == row && w.col == col && pack_weight(&w) == load);
     CHECK(!memcmp(before.tile, w.levels[1]->tile, sizeof before.tile) && !memcmp(before.sq, w.levels[1]->sq, sizeof before.sq));
+    int n0 = 0, n1 = 0;
+    for (int i = 0; i < PACK_MAX; i++) n0 += w.pack[i] >= 0;
+    FILE *o = fopen(path, "r+b");
+    CHECK(o && fwrite("RESUM01", 1, 8, o) == 8);
+    if (o) fclose(o);
+    CHECK(world_load(&w, path) == 0);
+    for (int i = 0; i < PACK_MAX; i++) { n1 += w.pack[i] >= 0; CHECK(w.pack[i] < 0 || i < SLOT_HEAD || i >= SLOT_MORE); }
+    CHECK(n0 == n1);
     world_use(&w, 29, 1);
     FILE *f = fopen(path, "r+b");
     CHECK(f && !fseek(f, 5000, SEEK_SET) && fputc(77, f) == 77);

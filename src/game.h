@@ -8,7 +8,7 @@ typedef struct {
     uint8_t palette[768];       /* 8-bit RGB */
     uint8_t *init;              /* INIT: tuning numbers and picture bases */
     size_t init_len;
-    int art_tiles, art_hero, art_npc, art_decor, art_icon, art_floor_item;
+    int art_tiles, art_hero, art_npc, art_decor, art_icon, art_floor_item, art_worn, art_portrait;
     int start_level, start_row, start_col;
     uint8_t edge[20];           /* which wall ends each wall shape has */
     uint8_t body[10];           /* first body frame for each step */

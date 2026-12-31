@@ -6,6 +6,10 @@
 
 enum { LEVELS_MAX = 64, ITEMS_MAX = 6000, PACK_MAX = 48, HERO_WEIGHT = 100 };
 
+/* Pack slots: 20 shelves, the figure, then 20 more shelves in Modern. The figure's first six are
+ * in the order of the kinds in OBJECTS. */
+enum { SHELF_MAX = 20, SLOT_HEAD = 20, SLOT_BODY, SLOT_FEET, SLOT_GLOVES, SLOT_BACK, SLOT_NECK, SLOT_RIGHT, SLOT_LEFT, SLOT_MORE };
+
 typedef struct { uint8_t type, used; uint16_t charges; int16_t next, inside; } Item;
 
 /* Fields of a 15-byte OBJECTS record. */
@@ -18,6 +22,8 @@ typedef struct {
     Item item[ITEMS_MAX];
     int16_t pack[PACK_MAX];      /* carried items, -1 when empty */
     uint32_t seed;
+    int small_pack;              /* the original's 20 shelves only */
+    int shelf_page;              /* which 20 shelves show */
     int moved;                   /* the rules moved the hero: 1 same level, 2 new level */
     int dirty;                   /* walls or gates changed: light the level again */
     char say[512];               /* message for the player; empty when read */
@@ -38,6 +44,11 @@ int world_use_kind(World *w, int row, int col);  /* what using this square would
 void world_use(World *w, int row, int col);
 int world_take(World *w, int row, int col, int item); /* item -1: the top one. Returns pack slot or -1 */
 int world_drop(World *w, int slot, int row, int col); /* 1 if dropped */
+int shelf_slot(const World *w, int i);           /* pack slot shown on shelf i */
+int shelf_more(const World *w);                  /* is there a second page? */
+/* Moves an item to another slot: into a container, onto the figure, or swapping. 1 if moved. */
+int world_place(World *w, int from, int to);
+int world_wear(World *w, int slot);              /* puts on or takes off */
 int world_pack_into(World *w, int slot, int box);  /* pack slot into a carried container */
 int world_unpack(World *w, int slot);            /* moves a container's contents to the pack */
 

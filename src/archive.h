@@ -27,6 +27,8 @@ typedef struct {
 int resource_type(const Archive *a, uint32_t i);
 int image_load(const Archive *a, uint32_t i, Image *out);
 void image_free(Image *im);
+/* A font is a picture with a frame for each of 128 characters, and their widths. */
+int font_load(const Archive *a, uint32_t i, Image *out, uint8_t width[128]);
 
 /* Decoded, NUL-terminated message; caller frees. NULL if out of range. */
 char *text_load(const Archive *a, uint32_t i);

@@ -107,12 +107,9 @@ int resource_type(const Archive *a, uint32_t i)
     return p && n >= 5 && p[0] == 'E' && p[1] == 'H' ? p[2] : -1;
 }
 
-int image_load(const Archive *a, uint32_t i, Image *im)
+/* p + 5: seven bytes that describe the picture, then its pixels. */
+static int unpack(const uint8_t *p, size_t n, Image *im)
 {
-    memset(im, 0, sizeof *im);
-    size_t n;
-    const uint8_t *p = archive_entry(a, i, &n);
-    if (resource_type(a, i) != RES_IMAGE || rd16(p + 3) != 7 || n < 12) return -1;
     im->frames = (int)rd16(p + 5);
     im->h = p[7];
     im->w = p[8] * 8;
@@ -129,6 +126,26 @@ int image_load(const Archive *a, uint32_t i, Image *im)
     }
     if (r) image_free(im);
     return r;
+}
+
+int image_load(const Archive *a, uint32_t i, Image *im)
+{
+    memset(im, 0, sizeof *im);
+    size_t n;
+    const uint8_t *p = archive_entry(a, i, &n);
+    if (resource_type(a, i) != RES_IMAGE || rd16(p + 3) != 7 || n < 12) return -1;
+    return unpack(p, n, im);
+}
+
+int font_load(const Archive *a, uint32_t i, Image *im, uint8_t width[128])
+{
+    memset(im, 0, sizeof *im);
+    size_t n;
+    const uint8_t *p = archive_entry(a, i, &n);
+    if (resource_type(a, i) != RES_FONT || rd16(p + 3) != 0x87 || n < 5 + 0x87) return -1;
+    memcpy(width, p + 5, 128);
+    int r = unpack(p + 128, n - 128, im);
+    return r || im->frames != 128 ? -1 : 0;
 }
 
 void image_free(Image *im)

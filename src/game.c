@@ -43,6 +43,8 @@ const char *game_open(Game *g, const char *folder)
     g->art_decor = word(g->init, 13);
     g->art_icon = word(g->init, 3);
     g->art_floor_item = word(g->init, 5);
+    g->art_worn = word(g->init, 4);
+    g->art_portrait = word(g->init, 6);
     g->start_level = g->init[g->init_len - 4];
     g->start_row = g->init[g->init_len - 3];
     g->start_col = g->init[g->init_len - 2];

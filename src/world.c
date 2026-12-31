@@ -4,7 +4,7 @@
 #include <string.h>
 
 /* Messages in the player's TEXT file. */
-enum { TEXT_LEVER_STUCK = 0x86, TEXT_FITS_NOTHING = 0x87, TEXT_DOES_NOT_FIT = 0x8F };
+enum { TEXT_LEVER_STUCK = 0x86, TEXT_FITS_NOTHING = 0x87, TEXT_DOES_NOT_FIT = 0x8F, TEXT_TWO_HANDS = 0x85 };
 
 static int script_depth;
 static void run_script(World *w, int n);
@@ -414,8 +414,63 @@ void world_use(World *w, int row, int col)
 
 static int free_slot(const World *w)
 {
-    for (int i = 0; i < PACK_MAX; i++) if (w->pack[i] < 0) return i;
+    for (int i = 0; i < (w->small_pack ? SHELF_MAX : PACK_MAX); i++)
+        if (w->pack[i] < 0 && (i < SHELF_MAX || i >= SLOT_MORE)) return i;
     return -1;
+}
+
+int shelf_slot(const World *w, int i) { return i + (w->shelf_page ? SLOT_MORE : 0); }
+
+int shelf_more(const World *w)
+{
+    int full = 1;
+    for (int i = 0; i < SHELF_MAX; i++) full &= w->pack[i] >= 0;
+    for (int i = SLOT_MORE; i < PACK_MAX; i++) if (w->pack[i] >= 0) return 1;
+    return full && !w->small_pack;
+}
+
+static int two_handed(const World *w, int item) { return item >= 0 && (info(w, item)[OB_KIND] & 0x80); }
+
+/* May this item be in this slot? */
+static int suits(const World *w, int slot, int item)
+{
+    int kind = info(w, item)[OB_KIND] & 0x3F;
+    if (slot < SLOT_HEAD || slot >= SLOT_RIGHT) return 1;
+    return kind == slot - SLOT_HEAD;
+}
+
+int world_place(World *w, int from, int to)
+{
+    if (from == to || from < 0 || to < 0 || from >= PACK_MAX || to >= PACK_MAX || w->pack[from] < 0) return 0;
+    if (world_pack_into(w, from, to)) return 1;
+    int item = w->pack[from], other = w->pack[to];
+    if (!suits(w, to, item) || (other >= 0 && !suits(w, from, other))) { say(w, "That doesn't go there."); return 0; }
+    if (to == SLOT_RIGHT || to == SLOT_LEFT) {
+        int hand = to == SLOT_RIGHT ? SLOT_LEFT : SLOT_RIGHT;
+        if (hand != from && w->pack[hand] >= 0 && (two_handed(w, item) || two_handed(w, w->pack[hand]))) {
+            int room = free_slot(w);
+            if (room < 0) { say_text(w, TEXT_TWO_HANDS, NULL); return 0; }
+            w->pack[room] = w->pack[hand];
+            w->pack[hand] = -1;
+        }
+    }
+    w->pack[to] = (int16_t)item;
+    w->pack[from] = (int16_t)other;
+    return 1;
+}
+
+int world_wear(World *w, int slot)
+{
+    if (slot < 0 || slot >= PACK_MAX || w->pack[slot] < 0) return 0;
+    if (slot >= SLOT_HEAD && slot < SLOT_MORE) {
+        int room = free_slot(w);
+        if (room < 0) { say(w, "Your pack is full."); return 0; }
+        return world_place(w, slot, room);
+    }
+    int kind = info(w, w->pack[slot])[OB_KIND], k = kind & 0x3F;
+    if (k < 6) return world_place(w, slot, SLOT_HEAD + k);
+    if (k == 10 && info(w, w->pack[slot])[4] == 100) return world_place(w, slot, SLOT_LEFT); /* a shield */
+    return world_place(w, slot, w->pack[SLOT_RIGHT] < 0 || (kind & 0x40) ? SLOT_RIGHT : SLOT_LEFT);
 }
 
 int world_take(World *w, int row, int col, int item)
@@ -476,7 +531,7 @@ int world_pack_into(World *w, int slot, int box)
 
 /* The save is this build's own structures, guarded by their size and a checksum. */
 typedef struct { char magic[8]; uint32_t level_size, item_size, count, no, row, col, seed, sum; } SaveHead;
-static const char save_magic[8] = "RESUM01";
+static const char save_magic[8] = "RESUM02", save_magic1[8] = "RESUM01"; /* 01 had no figure: all 48 slots were shelves */
 
 static uint32_t mix(uint32_t h, const void *p, size_t n)
 {
@@ -523,7 +578,7 @@ int world_load(World *w, const char *path)
     SaveHead h;
     uint32_t sum = 2166136261u;
     World *n = calloc(1, sizeof *n);
-    int ok = n && fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, save_magic, 8) && h.level_size == sizeof(Level) &&
+    int ok = n && fread(&h, sizeof h, 1, f) == 1 && (!memcmp(h.magic, save_magic, 8) || !memcmp(h.magic, save_magic1, 8)) && h.level_size == sizeof(Level) &&
              h.item_size == sizeof(Item) && h.count == (uint32_t)w->count && h.no < h.count &&
              fread(n->item, sizeof n->item, 1, f) == 1 && fread(n->pack, sizeof n->pack, 1, f) == 1;
     if (ok) sum = mix(mix(sum, n->item, sizeof n->item), n->pack, sizeof n->pack);
@@ -546,6 +601,15 @@ int world_load(World *w, const char *path)
     n->row = (int)h.row;
     n->col = (int)h.col;
     n->seed = h.seed;
+    n->small_pack = 0;
+    for (int i = SLOT_HEAD; i < SLOT_MORE && !memcmp(h.magic, save_magic1, 8); i++) {
+        if (n->pack[i] < 0) continue;
+        int item = n->pack[i], room = free_slot(n);
+        n->pack[i] = -1;
+        if (room >= 0) n->pack[room] = (int16_t)item;
+        else append(n, &n->levels[n->no]->sq[n->row][n->col].items, item);
+    }
+    n->small_pack = w->small_pack;
     n->moved = 2;
     n->dirty = 1;
     *w = *n;

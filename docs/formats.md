@@ -18,7 +18,7 @@ next begins.
 | type | header | content |
 |---|---|---|
 | 1 | 7 bytes | images |
-| 2 | 0x87 bytes | fonts (not decoded yet) |
+| 2 | 0x87 bytes | fonts: 128 character widths, then an image header; one frame per character |
 | 3 | 0x18 bytes | not decoded yet |
 
 Image header: `u16 frames`, `u8 height`, `u8 width/8`, `u8 transparent colour`
@@ -73,12 +73,15 @@ item; 9 cast; 10 set a mechanism's wanted value; 11 create item a. Script 255 is
 
 ## OBJECTS
 `u16 count`, `u16 first name in TEXT`, then 15 bytes each: 0 size (low 4 bits),
-1 name, 2 weight, 3 container (low 4 bits + 1 slots, high 4 bits largest size),
-9 uses, 10 icon, 13 kind (0x40 weapon, 0x80 two-handed). Pictures are the INIT
+1 name, 2 weight in half kilograms, 4-5 attack pictures, 6-7 damage, 3 container (low 4 bits + 1 slots, high 4 bits largest size),
+9 uses, 10 icon, 13 kind (0x40 weapon, 0x80 two-handed; low 6 bits: 0 head, 1 body,
+2 feet, 3 gloves, 4 quiver, 5 neck, 7 arrow). Pictures are the INIT
 bases in words 3 (pack) and 5 (floor) plus the icon number.
 
 ## INIT (3210 bytes)
-Starts with `u16` art bases (word 9 hero, 11 tiles, 12 NPC, 13 decorations).
+Starts with `u16` art bases (word 3 pack icons, 4 worn gear, 5 floor items, 6 portraits,
+9 hero, 11 tiles, 12 NPC, 13 decorations). At 0x1D: y, x on the figure for each worn picture.
+At 0x1EF: 254 shades for the marbled gems.
 The last 51 bytes: 16 direction steps, 11 unknown, 20 wall edge flags, then
 start level, row, column, and one unused byte.
 

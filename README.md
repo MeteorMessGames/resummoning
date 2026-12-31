@@ -7,17 +7,21 @@ This repository contains no game data. You need your own copy of the original
 game (v1.2); the port reads its files directly.
 
 Status: early. You can explore the dungeon: archways, ladders, pits, gates,
-levers, pressure plates, key slots, signs, items and containers work, and the
-game saves. There are no monsters, characters, combat, magic, equipment or
-sound yet. Things that monsters should carry lie on the floor for now.
+levers, pressure plates, key slots, signs, items, containers and worn gear work,
+and the game saves. There are no monsters, characters, combat, magic or sound
+yet, so Kano doors stay shut. The attributes shown are placeholders.
+Things that monsters should carry lie on the floor for now.
 
 ## Controls
 - Move: WASD, arrow keys or numpad, or click (or hold) on the floor. Hold Shift to run.
 - Use or pick up: click it, or E for the nearest thing. Hold Alt to label everything in view.
-- Pack: I. Drag to rearrange, drag onto a container to put away, drag outside to
-  drop, right-click a container to empty it.
+- Character panel: `-` raises it, `+` lowers it, with Shift all the way; I or a click
+  on the portrait does both. Its top edge can be dragged.
+- Items: drag them, or click to pick up and click to put down. Drop them on the
+  figure to wear them, or outside the panel to leave them. Right-click wears, takes
+  off, or empties a container. T takes what you stand on. The wheel shows more shelves.
 - Save: F5. Load: F9. The game also saves when you change level or quit.
-- Zoom: mouse wheel. Map: Tab or M. Full screen: F11 or Alt+Enter. Menu: Esc
+- Zoom: mouse wheel. Map: Tab or M. Full screen: F11 or Alt+Enter. Menu: Esc, O or the disk
 
 The menu switches between **Modern** and **Classic**. Classic moves in the
 original's 8-pixel steps with its camera, shows as much of the dungeon as the original did, and
