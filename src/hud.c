@@ -219,7 +219,7 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
     marble(h, g, 80, 194, 40, 108, 0x70);
     static const char *const attribute[6] = { "st:", "ag:", "en:", "ac:", "tl:", "pw:" };
     for (int i = 0; i < 6 && h->page == 0; i++) {
-        snprintf(s, sizeof s, "%d", m->attribute[i]);
+        snprintf(s, sizeof s, "%d", i == AGILITY ? hero_agility(w) : m->attribute[i]); /* as the original: with the load */
         text(h, 198 + 54 * (i / 3), 87 + 10 * (i % 3), attribute[i]);
         text(h, 228 + 54 * (i / 3), 87 + 10 * (i % 3), s);
     }

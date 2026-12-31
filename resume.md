@@ -56,6 +56,7 @@ What the combat visuals are:
 
 Since then: enemies glide between their moves in Modern with halfway walking pictures (mockup approved), the hero's
 speed comes from the original's formula, spell bolts fly at the original's speed (they were half), and Shift to run is gone.
+The panel's agility includes what the load does to it, as in the original (approved).
 
 ## Next steps, in order
 1. Try on screen what has only been tested as rules or not at all: bows, throwing, attack spells and
@@ -68,7 +69,6 @@ speed comes from the original's formula, spell bolts fly at the original's speed
 4. Loading the original's saves, sound and music, intro, ending, then MT-32. See `docs/plan.md`.
 
 ## Known gaps
-- The panel shows agility without what the load adds or takes; the original shows it with. The rules do use it.
 - Powers of enchanted worn gear (amulets and so on, effects 128 and up) do nothing apart from their armour
   value and the speed that footwear and the Shield of Swiftness give.
 - WarMonger does not grow further after it appears.
