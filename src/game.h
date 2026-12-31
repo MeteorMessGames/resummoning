@@ -6,6 +6,7 @@
 typedef struct {
     Archive res, levels, text;
     uint8_t palette[768];       /* 8-bit RGB */
+    uint8_t map_palette[768];   /* the parchment map has its own */
     uint8_t *init;              /* INIT: tuning numbers and picture bases */
     size_t init_len;
     int art_tiles, art_hero, art_npc, art_decor, art_icon, art_floor_item, art_worn, art_portrait, art_page, art_missile, art_held;

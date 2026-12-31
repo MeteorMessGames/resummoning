@@ -79,17 +79,25 @@ static void stat(Hud *h, int x, int y, int now, int normal)
     text(h, x, y, s);
 }
 
-void hud_text_on(const Hud *h, Screen *s, int x, int y, const char *t)
+/* TINT_GREY and TINT_RED keep how light each pixel is. */
+void hud_text_tint(const Hud *h, Screen *s, int x, int y, const char *t, int tint)
 {
     for (; *t; t++) {
         for (int r = 0; r < tall(&h->font); r++)
             for (int c = 0; c < h->font.w; c++) {
                 int p = pixel(&h->font, glyph(*t), c, r);
-                if (p >= 0 && x + c >= 0 && y + r >= 0 && x + c < s->w && y + r < s->h) s->px[(y + r) * s->w + x + c] = (uint8_t)p;
+                if (p < 0 || x + c < 0 || y + r < 0 || x + c >= s->w || y + r >= s->h) continue;
+                if (tint != TINT_NONE) {
+                    int soft = p >> 4 != 5, light = p & 15; /* its edges are brown */
+                    p = tint == TINT_GREY ? (soft ? 3 : light + 2) : (soft ? 0x33 : 0x30 + light);
+                }
+                s->px[(y + r) * s->w + x + c] = (uint8_t)p;
             }
         x += h->width[glyph(*t)];
     }
 }
+
+void hud_text_on(const Hud *h, Screen *s, int x, int y, const char *t) { hud_text_tint(h, s, x, y, t, TINT_NONE); }
 
 /* CODE.2 1f74:62ca: diagonal streaks. */
 static void marble(Hud *h, const Game *g, int y, int x, int rows, int cols, int base)
@@ -251,7 +259,7 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
     for (int i = 0; i < SHELF_MAX; i++) {
         int it = w->pack[shelf_slot(w, i)];
         if (it < 0 || shelf_slot(w, i) == held) continue;
-        const Image *im = game_image(gm, g->art_icon + object_info(g, w->item[it].type)[OB_ICON]);
+        const Image *im = game_image(gm, g->art_icon + item_icon(w, it));
         if (im) put(h, im, 0, 105 + 20 * (i % 4), 21 + 20 * (i / 4) + 16 - tall(im));
     }
     attack_buttons(h, w);

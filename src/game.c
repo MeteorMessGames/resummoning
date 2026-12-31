@@ -36,6 +36,7 @@ const char *game_open(Game *g, const char *folder)
     uint8_t *c = slurp(folder, "COLORS", &n);
     if (!c || n < 769) { free(c); game_close(g); return "COLORS is missing or damaged."; }
     for (int i = 0; i < 768; i++) g->palette[i] = (uint8_t)((c[1 + i] & 63) * 255 / 63);
+    for (int i = 0; i < 768 && n >= 1537; i++) g->map_palette[i] = (uint8_t)((c[769 + i] & 63) * 255 / 63);
     free(c);
     g->init = slurp(folder, "INIT", &g->init_len);
     if (!g->init || g->init_len != 3210) { game_close(g); return "INIT is missing, or is not from version 1.2."; }

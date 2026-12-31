@@ -1,8 +1,10 @@
 /* Resummoning: window, controls and the walk-around loop. */
 #define _XOPEN_SOURCE 700
-#include "world.h"
+#include "ogsave.h"
 #include "rules.h"
 #include "ui.h"
+#include <ctype.h>
+#include "frame.h"
 #include "hud.h"
 #include <SDL.h>
 #include <math.h>
@@ -60,6 +62,9 @@ typedef struct {
     double slide_was;
     int sliding, slide_from;              /* dragging the panel by its top edge */
     int menu_open, menu_at;
+    char folder[1024];                    /* the player's copy of the game */
+    OgSave old[OG_SLOTS];                 /* the original's saves, while their list is open */
+    int old_open, old_count, old_at, old_top;
     int drag, drag_x, drag_y;             /* pack slot being carried, or -1, and where it was picked up */
     int mx, my;                           /* mouse, in window pixels */
     char toast[512], page[512];           /* passing message; sign being read */
@@ -86,7 +91,8 @@ typedef struct {
     SDL_Window *win;
     SDL_Renderer *ren;
     SDL_Texture *tex;
-    Screen scr;
+    Screen scr, plate;
+    int plate_size;
 } App;
 
 /* Row and column step for each facing, clockwise from screen up-left. */
@@ -1074,8 +1080,7 @@ static void click(App *a, int first)
     route_to(a, r, c);
 }
 
-static const SDL_Color ink = { 236, 230, 214, 255 }, gold = { 255, 208, 96, 255 };
-static const SDL_Color panel = { 20, 18, 24, 236 }, edge = { 140, 116, 70, 255 }, cell = { 44, 40, 50, 255 }, lit = { 78, 68, 60, 255 };
+static const SDL_Color gold = { 255, 208, 96, 255 };
 
 static int inside(const App *a, SDL_FRect q) { return a->mx >= q.x && a->my >= q.y && a->mx < q.x + q.w && a->my < q.y + q.h; }
 
@@ -1165,6 +1170,127 @@ static void slide_keys(App *a, double dt)
     else a->lift += a->lift_to > a->lift ? step : -step;
 }
 
+/* ---- Boxes in the original's own art ---- */
+
+/* A clean picture to draw a box on; one at a time. */
+static Screen *plate(App *a, int w, int h)
+{
+    if (w * h > a->plate_size) {
+        uint8_t *px = realloc(a->plate.px, (size_t)w * h);
+        if (!px) { a->quit = 1; return &a->plate; }
+        a->plate.px = px;
+        a->plate_size = w * h;
+    }
+    a->plate.w = w;
+    a->plate.h = h;
+    memset(a->plate.px, CLEAR, (size_t)w * h);
+    return &a->plate;
+}
+
+static void plate_show(App *a, int x, int y, int k)
+{
+    const Screen *s = &a->plate;
+    SDL_Texture *t = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, s->w, s->h);
+    void *px;
+    int pitch;
+    if (!t) return;
+    if (SDL_LockTexture(t, NULL, &px, &pitch) == 0) {
+        for (int r = 0; r < s->h; r++)
+            for (int c = 0; c < s->w; c++) {
+                int v = s->px[r * s->w + c];
+                const uint8_t *p = a->game.palette + v * 3;
+                ((uint32_t *)((char *)px + r * pitch))[c] = v == CLEAR ? 0 : 0xFF000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+            }
+        SDL_UnlockTexture(t);
+    }
+    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+    SDL_RenderCopy(a->ren, t, NULL, &(SDL_Rect){ x, y, s->w * k, s->h * k });
+    SDL_DestroyTexture(t);
+}
+
+/* Text in a small box at zoom k. x is its middle, y its bottom. Returns where it went. */
+static SDL_Rect tag_at(App *a, int k, int x, int y, int n, const char *const line[], int bright, int tint)
+{
+    int w = 0, h = 10 * n + 5, rw, rh;
+    SDL_GetRendererOutputSize(a->ren, &rw, &rh);
+    for (int i = 0; i < n; i++) { int t = hud_text_width(&a->hud, line[i]) + 9; if (t > w) w = t; }
+    Screen *s = plate(a, w, h);
+    frame_tag(s, &a->game, 0, 0, w, h, bright);
+    for (int i = 0; i < n; i++) hud_text_tint(&a->hud, s, 5, 3 + 10 * i, line[i], tint);
+    SDL_Rect r = { x - w * k / 2, y - h * k, w * k, h * k };
+    if (r.x + r.w > rw) r.x = rw - r.w;
+    if (r.x < 0) r.x = 0;
+    if (r.y < 0) r.y = 0;
+    plate_show(a, r.x, r.y, k);
+    return r;
+}
+
+static SDL_Rect tag(App *a, int x, int y, int n, const char *const line[], int bright, int tint) /* at the panel's zoom */
+{
+    int px, py;
+    return tag_at(a, panel_at(a, &px, &py), x, y, n, line, bright, tint);
+}
+
+/* Breaks text into lines no wider than that; returns how many. */
+enum { WRAP_LINES = 12, WRAP_LEN = 96 };
+static int wrap(const App *a, const char *t, int width, char out[WRAP_LINES][WRAP_LEN])
+{
+    int n = 0;
+    while (*t && n < WRAP_LINES) {
+        size_t fit = 0;
+        for (size_t i = 1; i < WRAP_LEN; i++) {
+            if (t[i] && t[i] != ' ') continue;
+            snprintf(out[n], WRAP_LEN, "%.*s", (int)i, t);
+            if (fit && hud_text_width(&a->hud, out[n]) > width) break;
+            fit = i;
+            if (!t[i]) break;
+        }
+        if (!fit) fit = strlen(t) < WRAP_LEN - 1 ? strlen(t) : WRAP_LEN - 1;
+        snprintf(out[n++], WRAP_LEN, "%.*s", (int)fit, t);
+        t += fit;
+        while (*t == ' ') t++;
+    }
+    return n;
+}
+
+/* Where a menu of that size goes, in window pixels: over the dungeon if there is room. Returns the zoom. */
+static int menu_spot(const App *a, int w, int h, int *x, int *y)
+{
+    int rw, rh, px, py;
+    SDL_GetRendererOutputSize(a->ren, &rw, &rh);
+    int k = rw / 320 < rh / 200 ? rw / 320 : rh / 200;
+    if (k < 1) k = 1;
+    panel_at(a, &px, &py);
+    int top = a->classic ? a->view_y : 0;
+    *x = (rw - w * k) / 2;
+    *y = py - top >= h * k ? top + (py - top - h * k) / 2 : (rh - h * k) / 2;
+    return k;
+}
+
+static SDL_FRect on_window(int x, int y, int k, SDL_Rect r)
+{
+    return (SDL_FRect){ (float)(x + r.x * k), (float)(y + r.y * k), (float)(r.w * k), (float)(r.h * k) };
+}
+
+static void middle(App *a, Screen *s, int y, const char *t, int tint)
+{
+    hud_text_tint(&a->hud, s, (s->w - hud_text_width(&a->hud, t)) / 2, y, t, tint);
+}
+
+/* The large lettering, in the middle. */
+static void large(App *a, Screen *s, int y, const char *t)
+{
+    int w = 0;
+    for (const char *c = t; *c; c++) w += a->big_w[*c & 127];
+    int x = (s->w - w) / 2;
+    for (; *t; x += a->big_w[*t++ & 127])
+        for (int r = 0; r < a->big.h; r++)
+            for (int c = 0; c < a->big.w; c++) {
+                int v = a->big.pixels[((*t & 127) * a->big.h + r) * a->big.w + c], X = x + c, Y = y + r;
+                if (v != a->big.transparent && X >= 0 && Y >= 0 && X < s->w && Y < s->h) s->px[Y * s->w + X] = (uint8_t)v;
+            }
+}
+
 /* Short messages go along the top of the panel, as in the original; long ones need a box. */
 static int fits_strip(const App *a)
 {
@@ -1197,44 +1323,35 @@ static void draw_carried(App *a)
     int x, y, s = panel_at(a, &x, &y);
     if (a->drag < 0 || a->world.pack[a->drag] < 0) return;
     float q = 16.0f * s;
-    ui_icon(&a->ui, a->world.item[a->world.pack[a->drag]].type, (SDL_FRect){ a->mx - q / 2, a->my - q / 2, q, q });
+    ui_icon(&a->ui, item_icon(&a->world, a->world.pack[a->drag]), (SDL_FRect){ a->mx - q / 2, a->my - q / 2, q, q });
 }
 
 /* Name of the item under the mouse, for when the blue gem is out of sight. */
 static void draw_slot_label(App *a)
 {
-    int s = slot_at(a), x, y, k = panel_at(a, &x, &y);
-    char name[80];
-    int h0 = panel_hit(a);
-    if (!a->classic && h0 >= HUD_SPELL && h0 < HUD_SPELL + CLASSES) {
+    int s = slot_at(a), x, y, k = panel_at(a, &x, &y), h0 = panel_hit(a), bottom = a->my - 8 * k;
+    if (a->classic) return;
+    char text[100], why[WHY_MAX][WHY_LEN];
+    const char *line[WHY_MAX] = { text };
+    if (h0 >= HUD_SPELL && h0 < HUD_SPELL + CLASSES) {
         const Magic *m = &a->world.magic;
         int cls = h0 - HUD_SPELL, spell = cls * 10 + m->chosen[cls];
-        char sp[40], line[100];
+        char sp[40];
         spell_name(&a->world, spell, sp, sizeof sp);
-        if (m->ready[spell]) snprintf(line, sizeof line, "%s x%d, costs %d  [F%d]", sp, m->ready[spell], spell_cost(&a->world, spell), cls + 1);
-        else snprintf(line, sizeof line, "Nothing memorised  [F10]");
-        float w = ui_width(&a->ui, line, 16) + 14 * a->ui.scale, h = 24 * a->ui.scale;
-        SDL_FRect b = { a->mx - w / 2, a->my - h - 8.0f * k, w, h };
-        ui_box(&a->ui, b, panel, edge);
-        ui_text(&a->ui, b.x + 7 * a->ui.scale, b.y + 3 * a->ui.scale, 16, ink, line);
+        if (m->ready[spell]) snprintf(text, sizeof text, "%s x%d, costs %d (F%d)", sp, m->ready[spell], spell_cost(&a->world, spell), cls + 1);
+        else snprintf(text, sizeof text, "Nothing memorised (F10)");
+        tag(a, a->mx, bottom, 1, line, 0, TINT_NONE);
         return;
     }
-    char why[WHY_MAX][WHY_LEN];
     int lines = a->hud.why >= 0 && a->drag < 0 && a->lift <= 100 ? hud_why(&a->world, a->hud.why, why) : 0;
     if (lines) {
-        float w = 0, u = a->ui.scale, h = (6 + 20 * lines) * u;
-        for (int i = 0; i < lines; i++) { float t = ui_width(&a->ui, why[i], 16) + 14 * u; if (t > w) w = t; }
-        SDL_FRect b = { a->mx - w / 2, a->my - h - 8.0f * k, w, h };
-        ui_box(&a->ui, b, panel, edge);
-        for (int i = 0; i < lines; i++) ui_text(&a->ui, b.x + 7 * u, b.y + (3 + 20 * i) * u, 16, ink, why[i]);
+        for (int i = 0; i < lines; i++) line[i] = why[i];
+        tag(a, a->mx, bottom, lines, line, 0, TINT_NONE);
         return;
     }
-    if (a->classic || s < 0 || a->drag >= 0 || a->world.pack[s] < 0 || a->lift > 100) return;
-    item_name(&a->world, a->world.pack[s], name, sizeof name);
-    float w = ui_width(&a->ui, name, 16) + 14 * a->ui.scale, h = 24 * a->ui.scale;
-    SDL_FRect b = { a->mx - w / 2, a->my - h - 8.0f * k, w, h };
-    ui_box(&a->ui, b, panel, edge);
-    ui_text(&a->ui, b.x + 7 * a->ui.scale, b.y + 3 * a->ui.scale, 16, ink, name);
+    if (s < 0 || a->drag >= 0 || a->world.pack[s] < 0 || a->lift > 100) return;
+    item_name(&a->world, a->world.pack[s], text, sizeof text);
+    tag(a, a->mx, bottom, 1, line, 0, TINT_NONE);
 }
 
 /* ---- Memorising spells ---- */
@@ -1262,7 +1379,6 @@ static void draw_memo(App *a)
     static uint8_t px[MEMO_W * MEMO_H], solid[MEMO_W * MEMO_H];
     int x, y, s = memo_at(a, &x, &y), pitch;
     void *t;
-    float k = a->ui.scale;
     hud_memorise(&a->hud, &a->world, a->memo_sign, a->memo_n, !a->classic, px, solid);
     if (SDL_LockTexture(a->memo, NULL, &t, &pitch) == 0) {
         for (int r = 0; r < MEMO_H; r++)
@@ -1289,10 +1405,11 @@ static void draw_memo(App *a)
         for (int i = 0; i < 36; i++) known |= a->world.magic.known[i];
         snprintf(line, sizeof line, "%s", known ? "Click a spell below to memorise it, or make its signs and press Enter." : "You know no spells. Read a parchment first.");
     }
-    float w = ui_width(&a->ui, line, 17);
-    SDL_FRect b = { x + (MEMO_W * s - w) / 2 - 10 * k, y + MEMO_H * s + 4 * k, w + 20 * k, 30 * k };
-    ui_box(&a->ui, b, panel, edge);
-    ui_text(&a->ui, b.x + 10 * k, b.y + 5 * k, 17, ink, line);
+    char part[WRAP_LINES][WRAP_LEN];
+    int left, top, z = panel_at(a, &left, &top), n = wrap(a, line, MEMO_W * s / z - 10, part);
+    const char *l[WRAP_LINES];
+    for (int i = 0; i < n; i++) l[i] = part[i];
+    tag(a, x + MEMO_W * s / 2, y + MEMO_H * s + (10 * n + 7) * z, n, l, 0, TINT_NONE);
 }
 
 static void memo_open(App *a)
@@ -1448,15 +1565,72 @@ static void quick_use(App *a, int i)
 
 /* ---- Menu ---- */
 
-enum { M_RESUME, M_SAVE, M_LOAD, M_MODE, M_FULL, M_NEW, M_QUIT, M_COUNT };
+enum { M_RESUME, M_SAVE, M_LOAD, M_OLD, M_MODE, M_FULL, M_NEW, M_QUIT, M_COUNT };
+enum { MENU_COLS = 38, LIST_COLS = 24 };
 
-static SDL_FRect menu_rect(App *a, int i) /* -1: the whole menu */
+static void menu_name(const App *a, int i, char *out, size_t n)
 {
-    int rw, rh;
-    SDL_GetRendererOutputSize(a->ren, &rw, &rh);
-    float k = a->ui.scale, w = 400 * k, h = (80 + 44 * M_COUNT) * k, x = (rw - w) / 2, y = (rh - h) / 2;
-    if (i < 0) return (SDL_FRect){ x, y, w, h };
-    return (SDL_FRect){ x + 16 * k, y + (62 + 44 * i) * k, w - 32 * k, 40 * k };
+    static const char *const name[M_COUNT] = { "Resume", "Save", "Load", "Load an original save", "", "", "New game", "Save and quit" };
+    snprintf(out, n, "%s", name[i]);
+    if (i == M_MODE) snprintf(out, n, "Mode: %s", a->classic ? "Classic" : "Modern");
+    if (i == M_FULL) snprintf(out, n, "Fullscreen: %s", a->full ? "on" : "off");
+}
+
+/* The original's options were a paragraph with the choices underlined; * marks them here. */
+static const char menu_words[] = "^This is the options menu. You may *Save, *Load, or restore a game from the *Original. "
+    "The *Mode is %s. *Fullscreen is %s. You may also start a *New game, or *Quit, which saves first. "
+    "Press the ESCape key or the right mouse button to return to the game.%%";
+static const int8_t menu_order[] = { M_SAVE, M_LOAD, M_OLD, M_MODE, M_FULL, M_NEW, M_QUIT };
+static const char menu_letter[] = "slomfnq";
+
+/* Lays out the paragraph, drawing it when s is given. Finds where each choice is. */
+static void menu_text(App *a, Screen *s, SDL_Rect at[M_COUNT])
+{
+    char text[400], word[40];
+    int x = 66, y = 11, n = 0;
+    snprintf(text, sizeof text, menu_words, a->classic ? "Classic" : "Modern", a->full ? "on" : "off");
+    memset(at, 0, M_COUNT * sizeof *at);
+    text[0] = '"';
+    for (const char *t = text; *t; ) {
+        int len = 0, choice = *t == '*';
+        t += choice;
+        while (*t && *t != ' ' && len < 39) word[len++] = *t++;
+        word[len] = 0;
+        while (*t == ' ') t++;
+        int w = hud_text_width(&a->hud, word);
+        if (x + w > MENU_COLS * 8 - 12) { y += 12; x = y < 58 ? 66 : 20; }
+        if (s) hud_text_tint(&a->hud, s, x, y, word, TINT_NONE);
+        if (choice) {
+            while (len && !isalpha((unsigned char)word[len - 1])) word[--len] = 0;
+            int u = hud_text_width(&a->hud, word);
+            at[menu_order[n++]] = (SDL_Rect){ x - 1, y - 1, u + 2, 12 };
+            if (s) frame_underline(s, &a->game, x - 1, y + 10, u);
+        }
+        x += w + hud_text_width(&a->hud, " ");
+    }
+}
+
+/* Classic has the paragraph, Modern a list. */
+static void menu_size(const App *a, int *cols, int *rows)
+{
+    *cols = a->classic ? MENU_COLS : LIST_COLS;
+    *rows = a->classic ? 13 : 17;
+}
+
+static SDL_Rect menu_line(App *a, int i)
+{
+    SDL_Rect at[M_COUNT];
+    if (!a->classic) return (SDL_Rect){ 14, 25 + 12 * i, LIST_COLS * 8 - 28, 13 };
+    menu_text(a, NULL, at);
+    return at[i];
+}
+
+static SDL_FRect menu_rect(App *a, int i)
+{
+    int x, y, cols, rows;
+    menu_size(a, &cols, &rows);
+    int k = menu_spot(a, cols * 8, rows * 8, &x, &y);
+    return on_window(x, y, k, menu_line(a, i));
 }
 
 static void set_full(App *a)
@@ -1484,9 +1658,103 @@ static void set_classic(App *a, int on)
 static void quick_save(App *a) { if (!save_game(a, "quick.sav")) toast(a, "Game saved."); }
 static void quick_load(App *a) { toast(a, load_game(a, "quick.sav") ? "There is no saved game to load." : "Game loaded."); }
 
+/* ---- The original's saves ---- */
+
+enum { ART_ARROWS = 2, ART_DISKS = 93 };
+enum { OLD_ROWS = 7, OLD_W = 38 * 8, OLD_H = 15 * 8 }; /* CODE.2 0048:8439 */
+
+static SDL_FRect old_rect(App *a, int i) /* row on screen, -1: the whole list, -2 and -3: arrows up and down */
+{
+    int x, y, k = menu_spot(a, OLD_W, OLD_H, &x, &y);
+    if (i < -1) return on_window(x, y, k, (SDL_Rect){ i == -2 ? 260 : 278, 9, 16, 16 });
+    return on_window(x, y, k, i < 0 ? (SDL_Rect){ 0, 0, OLD_W, OLD_H } : (SDL_Rect){ 32, 26 + 12 * i, a->classic ? 200 : 260, 12 });
+}
+
+static void old_open(App *a)
+{
+    a->old_count = og_list(a->folder, a->old, OG_SLOTS);
+    a->old_at = a->old_top = 0;
+    a->old_open = a->old_count > 0;
+    if (!a->old_open) { a->menu_open = 0; toast(a, "There are no saves in your copy of The Summoning."); }
+}
+
+static void old_move(App *a, int to)
+{
+    a->old_at = to < 0 ? 0 : to >= a->old_count ? a->old_count - 1 : to;
+    if (a->old_at < a->old_top) a->old_top = a->old_at;
+    if (a->old_at >= a->old_top + OLD_ROWS) a->old_top = a->old_at - OLD_ROWS + 1;
+}
+
+/* The row under the pointer, or -1. */
+static int old_hit(App *a)
+{
+    for (int i = 0; i < OLD_ROWS && a->old_top + i < a->old_count; i++) if (inside(a, old_rect(a, i))) return a->old_top + i;
+    return -1;
+}
+
+static void old_load(App *a, int i)
+{
+    World *w = &a->world;
+    a->old_open = a->menu_open = 0;
+    if (og_load(w, a->folder, a->old[i].slot)) { toast(a, "That save could not be read."); return; }
+    double row = (w->hx - 8) / 32.0, col = (w->hy + 8) / 32.0;
+    a->page[0] = 0;
+    a->drag = -1;
+    a->hero.facing = w->facing;
+    place(a);
+    if (fits(lv_of(a), row, col)) { /* exactly where they stood, not the middle of the square */
+        a->row = row;
+        a->col = col;
+        a->cam_x = floor((col - row) * 32 + 0.5) + 16;
+        a->cam_y = floor((col + row) * 16 + 0.5) + 16;
+        stand(a);
+    }
+    toast(a, "Game loaded. The original's save stays as it is.");
+}
+
+static void old_key(App *a, SDL_Keycode k)
+{
+    if (k == SDLK_ESCAPE) a->old_open = 0;
+    else if (k == SDLK_UP || k == SDLK_w) old_move(a, a->old_at - 1);
+    else if (k == SDLK_DOWN || k == SDLK_s) old_move(a, a->old_at + 1);
+    else if (k == SDLK_PAGEUP) old_move(a, a->old_at - OLD_ROWS);
+    else if (k == SDLK_PAGEDOWN) old_move(a, a->old_at + OLD_ROWS);
+    else if (k == SDLK_RETURN || k == SDLK_SPACE || k == SDLK_e) old_load(a, a->old_at);
+}
+
+static void draw_old(App *a)
+{
+    int x, y, k = menu_spot(a, OLD_W, OLD_H, &x, &y);
+    Screen *s = plate(a, OLD_W, OLD_H);
+    char *title = text_load(&a->game.text, 0x51);
+    frame_draw(s, &a->game, 0, 0, 38, 15, 7);
+    middle(a, s, 10, title ? title : "", TINT_NONE);
+    free(title);
+    if (a->old_top > 0) draw_image(s, &a->game, ART_ARROWS, 1, 260, 9);
+    if (a->old_top + OLD_ROWS < a->old_count) draw_image(s, &a->game, ART_ARROWS, 5, 278, 9);
+    for (int i = 0; i < OLD_ROWS && a->old_top + i < a->old_count; i++) {
+        const OgSave *o = &a->old[a->old_top + i];
+        int row = 26 + 12 * i, minutes = (int)(o->played / 60), room = 200, wide = 260;
+        char name[sizeof o->name], where[64];
+        draw_image(s, &a->game, ART_DISKS, 4, 16, row);
+        snprintf(name, sizeof name, "%s", o->name[0] ? o->name : "(no name)");
+        if (!a->classic) { /* the original shows names only */
+            snprintf(where, sizeof where, "Level %d, %d:%02d", o->level, minutes / 60, minutes % 60);
+            int w = hud_text_width(&a->hud, where);
+            hud_text_tint(&a->hud, s, 32 + wide - 4 - w, row + 3, where, TINT_GREY);
+            room = wide - w - 12;
+        }
+        while (name[0] && hud_text_width(&a->hud, name) > room - 4) name[strlen(name) - 1] = 0;
+        hud_text_tint(&a->hud, s, 34, row + 3, name, TINT_NONE);
+        if (a->old_top + i == a->old_at) frame_outline(s, 32, row, a->classic ? 200 : wide, 13, OUTLINE_BLUE);
+    }
+    plate_show(a, x, y, k);
+}
+
 static void menu_do(App *a, int i)
 {
     switch (i) {
+    case M_OLD: old_open(a); break;
     case M_RESUME: a->menu_open = 0; break;
     case M_SAVE: a->menu_open = 0; quick_save(a); break;
     case M_LOAD: a->menu_open = 0; quick_load(a); break;
@@ -1503,18 +1771,26 @@ static void menu_do(App *a, int i)
 
 static void draw_menu(App *a)
 {
-    Ui *u = &a->ui;
-    float k = u->scale;
-    SDL_FRect box = menu_rect(a, -1);
-    ui_box(u, box, panel, edge);
-    ui_text(u, box.x + (box.w - ui_width(u, "Resummoning", 28)) / 2, box.y + 16 * k, 28, gold, "Resummoning");
-    const char *name[M_COUNT] = { "Resume", "Save (F5)", a->classic ? "Load" : "Load (F9)", a->classic ? "Mode: Classic" : "Mode: Modern",
-        a->full ? "Fullscreen: on" : "Fullscreen: off", "New game", "Save and quit" };
-    for (int i = 0; i < M_COUNT; i++) {
-        SDL_FRect q = menu_rect(a, i);
-        ui_box(u, q, i == a->menu_at ? lit : cell, i == a->menu_at ? gold : cell);
-        ui_text(u, q.x + (q.w - ui_width(u, name[i], 20)) / 2, q.y + 9 * k, 20, ink, name[i]);
+    int x, y, cols, rows;
+    menu_size(a, &cols, &rows);
+    int k = menu_spot(a, cols * 8, rows * 8, &x, &y);
+    Screen *s = plate(a, cols * 8, rows * 8);
+    frame_draw(s, &a->game, 0, 0, cols, rows, 61);
+    if (a->classic) {
+        SDL_Rect at[M_COUNT];
+        frame_picture(s, &a->game, a->game.art_portrait + 52, 13, 11); /* the original's computer */
+        menu_text(a, s, at);
+    } else {
+        large(a, s, 10, "Resummoning");
+        for (int i = 0; i < M_COUNT; i++) {
+            SDL_Rect q = menu_line(a, i);
+            char name[60];
+            menu_name(a, i, name, sizeof name);
+            middle(a, s, q.y + 3, name, TINT_NONE);
+            if (i == a->menu_at) frame_outline(s, q.x, q.y, q.w, q.h, OUTLINE_BLUE);
+        }
     }
+    plate_show(a, x, y, k);
 }
 
 /* ---- Labels over the dungeon ---- */
@@ -1536,14 +1812,10 @@ static void use_name(App *a, int kind, int r, int c, char *out, size_t n)
 static void label(App *a, int kind, int r, int c, int key, int bright)
 {
     char name[100], s[120];
-    float k = a->ui.scale;
     use_name(a, kind, r, c, name, sizeof name);
-    snprintf(s, sizeof s, key ? "%s  [E]" : "%s", name);
+    snprintf(s, sizeof s, key ? "%s (E)" : "%s", name);
     SDL_FRect q = use_box(a, kind, r, c);
-    float w = ui_width(&a->ui, s, 16) + 14 * k;
-    SDL_FRect b = { q.x + (q.w - w) / 2, q.y - 28 * k, w, 24 * k };
-    ui_box(&a->ui, b, panel, bright ? gold : edge);
-    ui_text(&a->ui, b.x + 7 * k, b.y + 3 * k, 16, ink, s);
+    tag(a, (int)(q.x + q.w / 2), (int)(q.y - 4 * a->ui.scale), 1, (const char *const[]){ s }, bright, TINT_NONE);
 }
 
 static void draw_labels(App *a)
@@ -1620,44 +1892,75 @@ static void draw_speech(App *a, const char *s)
 
 static void draw_note(App *a, const char *s)
 {
-    int rw, rh;
-    float k = a->ui.scale, w = 460 * k, size = 18;
+    char part[WRAP_LINES][WRAP_LEN];
+    const char *line[WRAP_LINES];
+    int rw, rh, px, py, k = menu_spot(a, 1, 1, &px, &py), width = 280; /* as large as the menus */
     SDL_GetRendererOutputSize(a->ren, &rw, &rh);
-    if (ui_width(&a->ui, s, size) + 4 < w) w = ui_width(&a->ui, s, size) + 4;
-    int px, py;
     panel_at(a, &px, &py);
-    if (py < rh / 3) py = rh;
-    float h = ui_wrap(&a->ui, 0, 0, w, size, ink, s, 0), pad = 12 * k;
-    SDL_FRect b = { (rw - w) / 2 - pad, py - h - 2 * pad - 14 * k, w + 2 * pad, h + 2 * pad };
-    ui_box(&a->ui, b, panel, edge);
-    ui_wrap(&a->ui, b.x + pad, b.y + pad, w, size, ink, s, 1);
+    if (width > rw / k - 12) width = rw / k - 12;
+    if (py < rh / 3 || a->map_open) py = rh;
+    int n = wrap(a, s, width, part);
+    for (int i = 0; i < n; i++) line[i] = part[i];
+    tag_at(a, k, rw / 2, py - 5 * k, n, line, 0, TINT_NONE);
 }
 
+/* CODE.2 1f74:7ed7: the original's parchment. 320 x 400, so its pixels are twice as wide as they are tall. */
 static void draw_map(App *a)
 {
     const Level *lv = lv_of(a);
-    int rw, rh;
+    Game *g = &a->game;
+    int rw, rh, pitch;
+    void *px;
     SDL_GetRendererOutputSize(a->ren, &rw, &rh);
-    int sx = rw * 8 / 10 / lv->w, sy = rh * 8 / 10 / lv->h, s = sx < sy ? sx : sy;
-    if (s < 1) s = 1;
-    int x0 = (rw - s * lv->w) / 2, y0 = (rh - s * lv->h) / 2;
-    ui_box(&a->ui, (SDL_FRect){ x0 - s, y0 - s, s * (lv->w + 2), s * (lv->h + 2) }, (SDL_Color){ 10, 10, 16, 225 }, edge);
+    int k = rw / 320 < rh / 200 ? rw / 320 : rh / 200;
+    if (k < 1) k = 1;
+    Screen *s = plate(a, 320, 400);
+    static const struct { int16_t art, x, y; } part[5] = { { 0x4D, 237, 226 }, { 0x4E, 11, 230 }, { 0x4F, 0, 16 }, { 0x50, 226, 20 }, { 0x51, 99, 296 } };
+    for (int y = 0; y < 400; y++) draw_image(s, g, 0x4B, y / 2, 0, y);
+    for (int i = 0; i < 5; i++) frame_picture(s, g, part[i].art, part[i].x, part[i].y);
     for (int r = 0; r < lv->h; r++)
         for (int c = 0; c < lv->w; c++) {
             if (!lv->known[r][c]) continue;
-            int t = lv->tile[r][c], k = world_use_kind(&a->world, r, c);
-            SDL_Color q = { 62, 66, 84, 255 };
-            if (k == USE_ARCH || k == USE_LADDER) q = (SDL_Color){ 90, 200, 120, 255 };
-            else if (t < 0x0F) q = (SDL_Color){ 150, 150, 165, 255 };
-            else if (!open_square(lv, r, c)) q = (SDL_Color){ 170, 116, 50, 255 };
-            else if (k == USE_LEVER || k == USE_SLOT) q = (SDL_Color){ 90, 150, 230, 255 };
-            SDL_SetRenderDrawColor(a->ren, q.r, q.g, q.b, 255);
-            SDL_Rect p = { x0 + c * s, y0 + r * s, s, s };
-            SDL_RenderFillRect(a->ren, &p);
+            int t = lv->tile[r][c], x = 163 + 2 * (c - r), y = 40 + 2 * (r + c), on = (lv->sq[r][c].flags & (SQ_LINK | SQ_ACTIVE)) == (SQ_LINK | SQ_ACTIVE);
+            if (t < 0x11 && on) draw_image(s, g, 0x4C, t == 1 ? 0x23 : 0x22, x, y);
+            else if (t < 0x14) draw_image(s, g, 0x4C, t + 4, x, y);
+            else if (t > 0x1E && t < 0x29 && (t != 0x24 || on)) draw_image(s, g, 0x4C, t - 7, x + 1, y + 1);
         }
-    SDL_SetRenderDrawColor(a->ren, 255, 210, 70, 255);
-    SDL_Rect me = { x0 + a->hero.col * s, y0 + a->hero.row * s, s, s };
-    SDL_RenderFillRect(a->ren, &me);
+    for (int i = 0; i < 4; i++) draw_image(s, g, 0x4C, i, 161 + 2 * (a->hero.col - a->hero.row), 2 * (a->hero.row + a->hero.col) + 36 + 4 * i);
+    char *name = text_load(&g->text, 0x129 + (uint32_t)a->world.no);
+    Image script;
+    uint8_t wide[128];
+    if (name && !font_load(&g->res, 0x44, &script, wide)) {
+        int w = 0;
+        for (char *t = name; *t; t++) w += wide[*t & 127];
+        int x = (320 - w) / 2;
+        for (char *t = name; *t; x += wide[*t++ & 127])
+            for (int r = 0; r < script.h; r++)
+                for (int c = 0; c < script.w; c++) {
+                    int v = script.pixels[((*t & 127) * script.h + r) * script.w + c];
+                    if (v != script.transparent && x + c >= 0 && x + c < 320) s->px[(18 + r) * 320 + x + c] = (uint8_t)v;
+                }
+        image_free(&script);
+    }
+    free(name);
+    SDL_SetRenderDrawColor(a->ren, 0, 0, 0, 255);
+    SDL_RenderClear(a->ren);
+    SDL_Texture *t = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, 320, 200 * k);
+    if (!t) return;
+    if (SDL_LockTexture(t, NULL, &px, &pitch) == 0) {
+        for (int y = 0; y < 200 * k; y++) /* each line of the window covers 2/k lines of the map */
+            for (int x = 0; x < 320; x++) {
+                int sum[3] = { 0, 0, 0 };
+                for (int i = 0; i < 2; i++) {
+                    const uint8_t *p = g->map_palette + s->px[(y * 2 + i) / k * 320 + x] * 3;
+                    for (int j = 0; j < 3; j++) sum[j] += p[j];
+                }
+                ((uint32_t *)((char *)px + y * pitch))[x] = 0xFF000000u | (uint32_t)(sum[0] / 2) << 16 | (uint32_t)(sum[1] / 2) << 8 | (uint32_t)(sum[2] / 2);
+            }
+        SDL_UnlockTexture(t);
+    }
+    SDL_RenderCopy(a->ren, t, NULL, &(SDL_Rect){ (rw - 320 * k) / 2, (rh - 200 * k) / 2, 320 * k, 200 * k });
+    SDL_DestroyTexture(t);
 }
 
 static int floor_items(void *who, int row, int col, int *art, int max)
@@ -1843,112 +2146,101 @@ static void draw_names(App *a)
         if (!chosen || (over >= 0 && i != over)) continue; /* one name at a time */
         char name[80];
         creature_name(&a->world, c, name, sizeof name);
-        float w = ui_width(&a->ui, name, 16) + 14 * k;
-        SDL_FRect t = { x - w / 2, y - 30 * k, w, 24 * k };
-        ui_box(&a->ui, t, panel, i == a->target ? gold : edge);
-        ui_text(&a->ui, t.x + 7 * k, t.y + 3 * k, 16, ink, name);
+        SDL_Rect t = tag(a, (int)x, (int)(y - 6 * k), 1, (const char *const[]){ name }, i == a->target, TINT_NONE);
         int who, state = i == over ? aim_state(a, &who) : 0;
         if (state < 2) continue;
         const char *why = state == 2 ? "not in line" : "too far";
-        SDL_FRect q = { t.x + t.w + 4 * k, t.y, ui_width(&a->ui, why, 16) + 14 * k, t.h };
-        ui_box(&a->ui, q, panel, edge);
-        ui_text(&a->ui, q.x + 7 * k, q.y + 3 * k, 16, (SDL_Color){ 255, 120, 90, 255 }, why);
+        int px0, py0, z0 = panel_at(a, &px0, &py0);
+        tag(a, t.x + t.w + (hud_text_width(&a->hud, why) + 13) * z0 / 2, t.y + t.h, 1, &why, 0, TINT_RED);
     }
     if (a->throwing && a->throw_dir < 0 && a->world.pack[throw_slot(a)] >= 0) {
         char name[80], s[160];
         item_name(&a->world, a->world.pack[throw_slot(a)], name, sizeof name);
         snprintf(s, sizeof s, "%s: let go of Q to throw", name);
-        float x = (float)(square_x(a->hero.row, a->hero.col) + a->hero.dx + 16 - cx) * z + a->view_x, w = ui_width(&a->ui, s, 16) + 14 * k;
-        SDL_FRect t = { x - w / 2, (float)(square_y(a->hero.row, a->hero.col) + a->hero.dy + 38 - cy) * z + a->view_y, w, 24 * k };
-        ui_box(&a->ui, t, panel, edge);
-        ui_text(&a->ui, t.x + 7 * k, t.y + 3 * k, 16, ink, s);
+        int x0, y0, z0 = panel_at(a, &x0, &y0);
+        tag(a, (int)((square_x(a->hero.row, a->hero.col) + a->hero.dx + 16 - cx) * z + a->view_x),
+            (int)((square_y(a->hero.row, a->hero.col) + a->hero.dy + 38 - cy) * z + a->view_y) + 15 * z0, 1, (const char *const[]){ s }, 0, TINT_NONE);
     }
 }
 
 /* ---- Keys on the gems, and the quick slots (Modern) ---- */
 
-static void fill(App *a, float x, float y, float w, float h, SDL_Color c)
+/* A key's name in the game's lettering, or a mouse with a button lit ("<" left, "|" middle, ">" right), or Shift ("^").
+ * x and y are panel pixels. Returns the width. */
+static int key_mark(App *a, int x, int y, const char *t)
 {
-    SDL_SetRenderDrawColor(a->ren, c.r, c.g, c.b, 255);
-    SDL_RenderFillRectF(a->ren, &(SDL_FRect){ x, y, w, h });
-}
-
-/* A key: a letter, or a mouse with a button lit ("<" left, "|" middle, ">" right), or Shift ("^"). u is half a panel pixel. */
-static float key_cap(App *a, float x, float y, float u, const char *s)
-{
-    static const SDL_Color body = { 90, 86, 84, 255 }, red = { 255, 96, 64, 255 };
-    float w = 16 * u;
-    if (*s == '^') w = 13 * u;
-    else if (!strchr("<|>", *s)) w = ui_width(&a->ui, s, 11 * u / a->ui.scale) + 6 * u;
-    fill(a, x, y, w, 15 * u, edge);
-    fill(a, x + u, y + u, w - 2 * u, 13 * u, panel);
-    if (*s == '^') {
-        for (int i = 0; i < 4; i++) fill(a, x + (6 - i) * u, y + (3 + i) * u, (1 + 2 * i) * u, u, ink);
-        fill(a, x + 5 * u, y + 7 * u, 3 * u, 5 * u, ink);
-    } else if (strchr("<|>", *s)) {
-        fill(a, x + 3 * u, y + 2 * u, 10 * u, 11 * u, ink);
-        fill(a, x + 2 * u, y + 3 * u, 12 * u, 9 * u, ink);
-        fill(a, x + 3 * u, y + 3 * u, 10 * u, 9 * u, body);
-        fill(a, x + 3 * u, y + 7 * u, 10 * u, u, ink);
-        fill(a, x + (*s == '<' ? 3 : *s == '|' ? 6.5f : 9) * u, y + 3 * u, (*s == '|' ? 3 : 4) * u, 4 * u, red);
-    } else ui_text(&a->ui, x + 3 * u, y + u, 11 * u / a->ui.scale, ink, s);
-    return w - u;
+    static const char *const mouse[8] = { " ##### ", "#aabcc#", "#aabcc#", "#aabcc#", "#######", "#.....#", "#.....#", " ##### " };
+    static const char *const shift[8] = { "   #   ", "  ###  ", " ##### ", "#######", "  ###  ", "  ###  ", "  ###  ", "       " };
+    int x0, y0, k = panel_at(a, &x0, &y0), art = *t == '^' || strchr("<|>", *t) != NULL, w = art ? 7 : hud_text_width(&a->hud, t);
+    Screen *s = plate(a, w + 2, 11);
+    if (!art) hud_text_tint(&a->hud, s, 1, 1, t, TINT_NONE);
+    else for (int r = 0; r < 8; r++)
+        for (int c = 0; c < 7; c++) {
+            char p = (*t == '^' ? shift : mouse)[r][c];
+            int lit = p == (*t == '<' ? 'a' : *t == '|' ? 'b' : 'c');
+            if (p != ' ') s->px[(r + 1) * s->w + c + 1] = p == '#' ? 0x5D : lit ? 0x3B : 0x07;
+        }
+    for (int y1 = 0; y1 < s->h; y1++) /* a dark edge */
+        for (int x1 = 0; x1 < s->w; x1++)
+            for (int d = 0; d < 9 && s->px[y1 * s->w + x1] == CLEAR; d++) {
+                int u = x1 + d % 3 - 1, v = y1 + d / 3 - 1;
+                if (u >= 0 && v >= 0 && u < s->w && v < s->h && s->px[v * s->w + u] != CLEAR && s->px[v * s->w + u] != 0) s->px[y1 * s->w + x1] = 0;
+            }
+    plate_show(a, x0 + (x - 1) * k, y0 + (y - 1) * k, k);
+    return w + 1;
 }
 
 static void draw_keys(App *a)
 {
     const World *w = &a->world;
     int x0, y0, s = panel_at(a, &x0, &y0);
-    float u = s / 2.0f;
     int hand[2] = { best_hand(w, 0), best_hand(w, 1) }, magic = hand[1] < 0 ? magic_hand(w) : -1;
     for (int h = 0; h < 2; h++) {
-        float y = y0 + (18 + 26 * h) * s + 31 * u, x = (float)(x0 + 187 * s) + u;
-        int it = w->pack[h ? SLOT_LEFT : SLOT_RIGHT];
+        int y = 18 + 26 * h + 15, x = 188, it = w->pack[h ? SLOT_LEFT : SLOT_RIGHT];
         for (int b = 0; b < 2; b++) {
             int act = attack_action(w, h, b), other = attack_action(w, !h, b);
             /* two weapons take turns, so both show the button; a fist or a shield only when it is what will be used */
             int shown = hand[b] == h || (it >= 0 && act >= 110 && act != 255 && hand[b] >= 0 && other >= 110 && other != 255) || (b && magic == h);
-            if (shown) key_cap(a, x + 25 * b * s, y, u, b ? ">" : "<");
+            if (shown) key_mark(a, x + 25 * b, y, b ? ">" : "<");
         }
-        if (it >= 0) { float q = x + 50 * s; if (h) q += key_cap(a, q, y, u, "^"); key_cap(a, q, y, u, "Q"); }
+        if (it >= 0) { int q = x + 50; if (h) q += key_mark(a, q, y, "^"); key_mark(a, q, y, "Q"); }
     }
     for (int i = 0; i < CLASSES && !w->magic.casting; i++) {
         char f[4] = { 'F', (char)('1' + i), 0, 0 };
-        float x = x0 + (262 + 25 * (i % 2)) * s + u, y = y0 + (18 + 26 * (i / 2)) * s + 31 * u, q = key_cap(a, x, y, u, f);
-        if (i == a->last_spell && magic_held(w, i)) key_cap(a, x + q, y, u, "|");
+        int x = 263 + 25 * (i % 2), y = 18 + 26 * (i / 2) + 15, q = key_mark(a, x, y, f);
+        if (i == a->last_spell && magic_held(w, i)) key_mark(a, x + q, y, "|");
     }
     for (int i = 0; i < QUICK; i++) {
         SDL_FRect q = quick_rect(a, i);
         int n, slot = quick_find(w, a->quick[i], &n), held = slot >= SLOT_HEAD && slot < SLOT_MORE;
         char t[16] = { (char)(i == 3 ? '0' : '7' + i), 0 };
-        ui_box(&a->ui, q, inside(a, q) ? lit : panel, held ? gold : edge);
-        if (a->quick[i]) ui_icon(&a->ui, a->quick[i], (SDL_FRect){ q.x + 4 * u, q.y + 6 * u, q.w - 4 * u, q.h - 8 * u });
-        if (a->quick[i] && !n) { SDL_SetRenderDrawColor(a->ren, 20, 18, 24, 190); SDL_RenderFillRectF(a->ren, &(SDL_FRect){ q.x + u, q.y + u, q.w - 2 * u, q.h - 2 * u }); }
-        ui_text(&a->ui, q.x + 4 * u, q.y + 2 * u, 12 * u / a->ui.scale, gold, t);
-        if (n > 1) { snprintf(t, sizeof t, "%d", n); ui_text(&a->ui, q.x + q.w - 4 * u - ui_width(&a->ui, t, 11 * u / a->ui.scale), q.y + q.h - 15 * u, 11 * u / a->ui.scale, ink, t); }
+        Screen *p = plate(a, 24, 24);
+        frame_tag(p, &a->game, 0, 0, 24, 24, held || inside(a, q));
+        if (a->quick[i]) draw_image(p, &a->game, a->game.art_icon + object_info(&a->game, a->quick[i])[OB_ICON], 0, 5, 5);
+        if (a->quick[i] && !n) for (int c = 0; c < 20 * 20; c++) if ((c / 20 + c) & 1) p->px[(2 + c / 20) * 24 + 2 + c % 20] = 0;
+        hud_text_tint(&a->hud, p, 3, 3, t, TINT_NONE);
+        if (n > 1) { snprintf(t, sizeof t, "%d", n); hud_text_tint(&a->hud, p, 22 - hud_text_width(&a->hud, t), 14, t, TINT_NONE); }
+        plate_show(a, (int)q.x, (int)q.y, s);
     }
 }
 
 /* part 0: the box, 1: its button */
 static SDL_FRect death_box(App *a, int part)
 {
-    int rw, rh;
-    SDL_GetRendererOutputSize(a->ren, &rw, &rh);
-    float k = a->ui.scale, w = 420 * k, h = 170 * k;
-    SDL_FRect b = { (rw - w) / 2, (rh - h) / 2 - 30 * k, w, h };
-    return part ? (SDL_FRect){ b.x + 80 * k, b.y + 104 * k, w - 160 * k, 44 * k } : b;
+    int x, y, k = menu_spot(a, 26 * 8, 9 * 8, &x, &y);
+    return on_window(x, y, k, part ? (SDL_Rect){ 44, 45, 120, 14 } : (SDL_Rect){ 0, 0, 26 * 8, 9 * 8 });
 }
 
 static void draw_death(App *a)
 {
-    static const char *const line[3] = { "You have been slain", "You can go back to your last save.", "Load last save" };
-    float k = a->ui.scale;
-    SDL_FRect b = death_box(a, 0), q = death_box(a, 1);
-    ui_box(&a->ui, b, panel, edge);
-    ui_text(&a->ui, b.x + (b.w - ui_width(&a->ui, line[0], 28)) / 2, b.y + 18 * k, 28, gold, line[0]);
-    ui_text(&a->ui, b.x + (b.w - ui_width(&a->ui, line[1], 18)) / 2, b.y + 62 * k, 18, ink, line[1]);
-    ui_box(&a->ui, q, lit, gold);
-    ui_text(&a->ui, q.x + (q.w - ui_width(&a->ui, line[2], 20)) / 2, q.y + 10 * k, 20, ink, line[2]);
+    int x, y, k = menu_spot(a, 26 * 8, 9 * 8, &x, &y);
+    Screen *s = plate(a, 26 * 8, 9 * 8);
+    frame_draw(s, &a->game, 0, 0, 26, 9, 33);
+    large(a, s, 11, "You have been slain");
+    middle(a, s, 28, "You can go back to your last save.", TINT_NONE);
+    middle(a, s, 48, "Load last save", TINT_NONE);
+    frame_outline(s, 44, 45, 120, 14, OUTLINE_BLUE);
+    plate_show(a, x, y, k);
 }
 
 static void draw(App *a)
@@ -1992,9 +2284,10 @@ static void draw(App *a)
     if (!a->map_open && !a->menu_open) { draw_slot_label(a); draw_carried(a); }
     if (a->memo_open) draw_memo(a);
     if (a->page[0]) draw_speech(a, a->page);
-    else if (a->toast_left > 0 && !(a->memo_open && !a->classic) && !fits_strip(a)) draw_note(a, a->toast);
+    else if (a->toast_left > 0 && !a->menu_open && !(a->memo_open && !a->classic) && !fits_strip(a)) draw_note(a, a->toast);
     if (a->world.fight.dead) draw_death(a);
-    if (a->menu_open) draw_menu(a);
+    if (a->menu_open && a->old_open) draw_old(a);
+    else if (a->menu_open) draw_menu(a);
 }
 
 /* ---- Input ---- */
@@ -2115,9 +2408,9 @@ static int og_key(App *a, SDL_Keysym k)
         if (alt && a->classic) { a->cam_x = floor((a->col - a->row) * 32 + 0.5) + 16; a->cam_y = floor((a->col + a->row) * 16 + 0.5) + 16; }
         else if (!alt) toast(a, "Talking isn't in this version yet.");
         return 1;
-    case SDLK_q: if (!alt) return 0; a->menu_open = 1; a->menu_at = M_QUIT; a->path_len = 0; return 1;
+    case SDLK_q: if (!alt) return 0; a->menu_open = 1; a->old_open = 0; a->menu_at = M_QUIT; a->path_len = 0; return 1;
     case SDLK_v: a->about = 1; a->toast_left = 0; return 1;
-    case SDLK_a: if (!alt) break; a->menu_open = 1; a->menu_at = M_NEW; a->path_len = 0; return 1;
+    case SDLK_a: if (!alt) break; a->menu_open = 1; a->old_open = 0; a->menu_at = M_NEW; a->path_len = 0; return 1;
     case SDLK_t:
         if (alt && t) snprintf(s, sizeof s, "%d:%02d", t->tm_hour > 12 ? t->tm_hour - 12 : t->tm_hour, t->tm_min);
         else if (k.mod & KMOD_CTRL) snprintf(s, sizeof s, "Active for %d:%d:%d", (int)(a->world.played / 3600), (int)(a->world.played / 60) % 60, (int)a->world.played % 60);
@@ -2145,14 +2438,20 @@ static void on_key(App *a, SDL_Keysym k)
 {
     int r, c;
     if (k.sym == SDLK_F11 || (k.sym == SDLK_RETURN && (k.mod & KMOD_ALT))) { set_full(a); return; }
+    if (a->menu_open && a->old_open) { old_key(a, k.sym); return; }
     if (a->menu_open) {
+        const char *letter = k.sym >= 'a' && k.sym <= 'z' ? strchr(menu_letter, (char)k.sym) : NULL;
+        int choice = letter ? menu_order[letter - menu_letter] : -1;
         if (k.sym == SDLK_ESCAPE) a->menu_open = 0;
+        else if (a->classic) { if (letter) menu_do(a, choice); } /* no line is chosen, so no Enter */
         else if (k.sym == SDLK_UP || k.sym == SDLK_w) a->menu_at = (a->menu_at + M_COUNT - 1) % M_COUNT;
         else if (k.sym == SDLK_DOWN || k.sym == SDLK_s) a->menu_at = (a->menu_at + 1) % M_COUNT;
         else if (k.sym == SDLK_RETURN || k.sym == SDLK_SPACE || k.sym == SDLK_e) menu_do(a, a->menu_at);
+        else if (k.sym == SDLK_r) menu_do(a, M_RESUME);
+        else if (letter) { a->menu_at = choice; if (choice != M_NEW) menu_do(a, choice); } /* a new game still wants Enter */
         return;
     }
-    if (a->world.fight.dead) { if (k.sym == SDLK_ESCAPE) { a->menu_open = 1; a->menu_at = 0; } else if (k.sym == SDLK_RETURN || k.sym == SDLK_SPACE || k.sym == SDLK_F9) come_back(a); return; }
+    if (a->world.fight.dead) { if (k.sym == SDLK_ESCAPE) { a->menu_open = 1; a->old_open = 0; a->menu_at = 0; } else if (k.sym == SDLK_RETURN || k.sym == SDLK_SPACE || k.sym == SDLK_F9) come_back(a); return; }
     if (a->page[0]) { a->page[0] = 0; return; }
     if (a->memo_open) { memo_key(a, k.sym); return; }
     if (k.sym >= SDLK_F1 && k.sym <= SDLK_F4) {
@@ -2178,13 +2477,13 @@ static void on_key(App *a, SDL_Keysym k)
         if (a->throwing) { a->throwing = 0; break; }
         if (a->drag >= 0) a->drag = -1;
         else if (a->map_open || a->lift_to > 0) { a->map_open = 0; slide(a, 0); }
-        else { a->menu_open = 1; a->menu_at = 0; a->path_len = 0; }
+        else { a->menu_open = 1; a->old_open = 0; a->menu_at = 0; a->path_len = 0; }
         break;
     case SDLK_TAB: case SDLK_m:
         if (!a->classic && !(k.mod & KMOD_ALT)) a->map_open = !a->map_open;
         break;
     case SDLK_i: slide(a, a->lift_to > 64 ? 0 : PANEL_H); break;
-    case SDLK_o: case SDLK_p: a->menu_open = 1; a->menu_at = 0; a->path_len = 0; break; /* the original's options and pause */
+    case SDLK_o: case SDLK_p: a->menu_open = 1; a->old_open = 0; a->menu_at = 0; a->path_len = 0; break; /* the original's options and pause */
     case SDLK_t: world_take(&a->world, a->hero.row, a->hero.col, -1); settle(a); break;
     case SDLK_1: case SDLK_2: case SDLK_3: case SDLK_4: case SDLK_5: case SDLK_6:
         press_attack(a, k.sym >= SDLK_4, (k.sym - SDLK_1) % 3);
@@ -2217,7 +2516,17 @@ static void right_click(App *a)
 
 static void on_button(App *a, int button)
 {
+    if (a->menu_open && a->old_open) {
+        int i = old_hit(a);
+        a->hold = 1e9;
+        if (button == SDL_BUTTON_RIGHT || (button == SDL_BUTTON_LEFT && !inside(a, old_rect(a, -1)))) a->old_open = 0;
+        else if (button == SDL_BUTTON_LEFT && inside(a, old_rect(a, -2))) old_move(a, a->old_at - OLD_ROWS);
+        else if (button == SDL_BUTTON_LEFT && inside(a, old_rect(a, -3))) old_move(a, a->old_at + OLD_ROWS);
+        else if (button == SDL_BUTTON_LEFT && i >= 0) old_load(a, i);
+        return;
+    }
     if (a->menu_open) {
+        if (button == SDL_BUTTON_RIGHT) a->menu_open = 0; /* as in the original */
         for (int i = 0; i < M_COUNT; i++) if (button == SDL_BUTTON_LEFT && inside(a, menu_rect(a, i))) { menu_do(a, i); break; }
         a->hold = 1e9;
         return;
@@ -2268,7 +2577,7 @@ static void on_button(App *a, int button)
                 if (!(w->item[w->pack[hit]].inside >= 0 && world_unpack(w, hit))) world_wear(w, hit);
                 settle(a);
             }
-        } else if (hit == HUD_DISK) { a->menu_open = 1; a->menu_at = 0; a->path_len = 0; }
+        } else if (hit == HUD_DISK) { a->menu_open = 1; a->old_open = 0; a->menu_at = 0; a->path_len = 0; }
         else if (hit == HUD_FACE) slide(a, a->lift_to > 64 ? 0 : PANEL_H);
         else if (hit == HUD_BAR && button == SDL_BUTTON_LEFT) { a->sliding = 1; a->slide_from = a->my; a->slide_was = a->lift; }
         else if (hit == HUD_ATTACK) {
@@ -2365,6 +2674,7 @@ int main(int argc, char **argv)
         if (!ask_folder(&a, folder, sizeof folder, err)) { SDL_Quit(); return 0; }
         err = game_open(&a.game, folder);
     }
+    snprintf(a.folder, sizeof a.folder, "%s", folder);
     if (!shot) save_folder(folder);
     a.keep = !shot && at[0] < 0;
     if (!shot) load_settings(&a);
@@ -2400,11 +2710,13 @@ int main(int argc, char **argv)
                     slide(&a, a.slide_was + (double)(a.slide_from - a.my) / k);
                     a.lift = a.lift_to;
                 }
-                if (a.menu_open) for (int i = 0; i < M_COUNT; i++) if (inside(&a, menu_rect(&a, i))) a.menu_at = i;
+                if (a.menu_open && a.old_open) { int i = old_hit(&a); if (i >= 0) a.old_at = i; }
+                else if (a.menu_open) for (int i = 0; i < M_COUNT; i++) if (inside(&a, menu_rect(&a, i))) a.menu_at = i;
             } else if (e.type == SDL_MOUSEBUTTONDOWN) { mouse_at(&a, e.button.x, e.button.y); on_button(&a, e.button.button); }
             else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_MIDDLE) a.wheel_at = SDL_GetTicks() + 250; /* pressing a wheel often turns it */
             else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_RIGHT) { if (a.fire == SDL_BUTTON_RIGHT) a.fire = 0; }
             else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT) { mouse_at(&a, e.button.x, e.button.y); end_drag(&a); if (a.fire == SDL_BUTTON_LEFT) a.fire = 0; }
+            else if (e.type == SDL_MOUSEWHEEL && e.wheel.y && a.menu_open && a.old_open) old_move(&a, a.old_at + (e.wheel.y < 0 ? 1 : -1));
             else if (e.type == SDL_MOUSEWHEEL && e.wheel.y && slot_at(&a) >= 0) { /* more shelves */
                 a.world.shelf_page = e.wheel.y < 0 && shelf_more(&a.world);
             } else if (e.type == SDL_MOUSEWHEEL && e.wheel.y && !a.classic) {

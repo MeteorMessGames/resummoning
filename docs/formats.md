@@ -108,6 +108,26 @@ At 0xA77: 40 x 3 dice (count, sides, sides per skill). At 0xAEF: 40 x 9 letters,
 The last 51 bytes: 16 direction steps, 11 unknown, 20 wall edge flags, then
 start level, row, column, and one unused byte.
 
+## SAVES/D2nn.SAV
+The original's saves; read by `src/ogsave.c`, never written. Pieces of the game's memory, one after the other:
+
+| what | size |
+|---|---|
+| text header | 0x100 |
+| name of the save | 0x32 |
+| `u16` levels visited + 1, then for each: `u16` level, `u32` length, memory 0x2347-0x6D28 for that level; ends with 0xFFFF | 18920 each |
+| memory 0x1832-0x6D28: the present, with the level the hero is on (newer than its copy above) | 0x54F7 |
+| memory 0x6D29-0x704E: the hero | 0x326 |
+| items: 2000 x type, `u16` first thing inside or uses left, `u16` next item; type 0xFF is free | 10000 |
+
+Main addresses: 0x183E `u32` time played (109 clock ticks each), 0x1842 timers of spells and runes, 0x2131 things falling to
+other levels (5 bytes: item, level, row, column), 0x2325 the hero and 0x2347 up to 99 creatures (0x22 bytes: x, y, +8 items, +10 what it is:
+2 creature, 3 flying, 4 boulder, 6 ladder, 7 sign, 8 magic wall, 9 gateway; +0x12 flags, +0x16 frame, +0x17 direction, +0x18 kind,
++0x1E health), 0x306D their number, 0x306E squares (hash table, 647 x row, column, flags, first item, value), 0x3F98 level,
+0x3F99 tiles, 0x4F99 light (0x80 seen before), 0x5FDC mechanisms, 0x6154 gates, 0x6362 links, 0x6D47 magic skills,
+0x6D4B weapon skills, 0x6D4F experience level from 0, 0x6D70 experience, 0x6D78 health and points, 0x6D82 attributes,
+0x6D95 40 spells of 14 bytes (memorised, cost, 3 dice, signs), 0x6FD3 pack (20 shelves, figure, then an open container), 0x7026 row, column.
+
 ## Tables inside CODE.2
 DS:0 is at file offset 0x25660. Wall reshaping: DS:0578 (3x15), DS:05A5 (18x10),
 DS:0659 (13).

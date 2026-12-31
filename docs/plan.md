@@ -20,7 +20,7 @@
 - [x] Monsters and combat: done and approved; see `resume.md` for what is left to try on screen
 - [ ] Conversations and people
 - [ ] Character creation
-- [ ] Loading the original's saves (`*.SAV`)
+- [x] Loading the original's saves (`*.SAV`)
 - [ ] Sound and music
 - [ ] Intro and ending
 

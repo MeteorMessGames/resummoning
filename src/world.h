@@ -69,6 +69,7 @@ int world_load(World *w, const char *path);
 
 const uint8_t *object_info(const Game *g, int type);
 void item_name(const World *w, int item, char *out, size_t n);
+int item_icon(const World *w, int item);        /* pack picture, counted from the first one */
 int item_weight(const World *w, int item);
 int pack_weight(const World *w);
 #endif

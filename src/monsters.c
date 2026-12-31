@@ -213,10 +213,10 @@ void hero_learn(World *w, int exp)
     Fight *f = &w->fight;
     Magic *m = &w->magic;
     m->exp += exp;
-    while (m->exp >= f->goal && f->level < 11) {
+    while (m->exp >= f->goal && f->level < 12) {
         f->level++;
         f->goal = f->goal * 2 == 0x7D000 ? 0x927C0 : f->goal * 2;
-        int hp = dice(w, health[f->level], 10), sp = dice(w, points[f->level][0], points[f->level][1]);
+        int k = f->level - 1, hp = dice(w, health[k], 10), sp = dice(w, points[k][0], points[k][1]); /* the original counts from 0 */
         m->health += hp;
         m->health_max += hp;
         m->points += sp;

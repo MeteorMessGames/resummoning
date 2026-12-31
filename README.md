@@ -38,7 +38,11 @@ Otto gives lies on the floor for now. Enchanted worn gear only counts as armour.
 - Runes, potions and food: right-click to use (Modern), or hold one and click its gold gem.
 - `?` shows health, magic, load and armour; V the version; Alt+T the time; Ctrl+T how long you have played.
   Alt+A opens the menu at New game, Alt+Q at Save and quit.
+- In the menu, first letters work: S (Classic) save, L load, O original saves, M mode, F fullscreen, N new game, Q quit,
+  R (Modern) resume. In Modern, W and S move up and down, and N only picks New game: press Enter to start it.
 - Save: F5. Load: F9 (Modern). The game also saves when you change level or quit.
+- Your saves from the original: "Load an original save" in the menu. They are only read, never changed. Not carried over
+  yet: the hero's name and face, and what people have told you.
 - Zoom: mouse wheel. Map: Tab or M. Full screen: F11 or Alt+Enter. Menu: Esc, O or the disk
 
 The menu switches between **Modern** and **Classic**. Classic moves in the
@@ -58,8 +62,6 @@ development files in `tools/sdl2-win`:
 
 Put `SDL2.dll` beside `resummoning.exe`. It uses a `SUMMON` folder
 beside it if there is one, and otherwise asks for your game folder once.
-
-The interface font is DejaVu Sans Bold; its licence is in `assets/DEJAVU-LICENSE.txt`.
 
 Tests: `test_world <game folder>` plays the rules without a window, and
 `test_archive <game folder>` reads every picture and text.

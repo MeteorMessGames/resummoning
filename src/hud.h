@@ -22,6 +22,8 @@ int hud_why(const World *w, int attribute, char line[WHY_MAX][WHY_LEN]); /* what
 int hud_stat_at(const Hud *h, int x, int y);    /* attribute at this place on the panel, or -1 */
 int hud_text_width(const Hud *h, const char *s);
 void hud_text_on(const Hud *h, Screen *s, int x, int y, const char *text); /* the game's lettering on the dungeon view */
+enum { TINT_NONE, TINT_GREY, TINT_RED };
+void hud_text_tint(const Hud *h, Screen *s, int x, int y, const char *text, int tint);
 
 enum { HUD_NONE = -1, HUD_DOLL = 100, HUD_DISK, HUD_FACE, HUD_ATTACK, HUD_BAR, HUD_STATS, HUD_SPELL = 110 /* + class */ };
 /* The screen for memorising spells, 320 x 128. Fills in which pixels are solid.

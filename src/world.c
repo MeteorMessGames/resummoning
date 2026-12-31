@@ -55,6 +55,14 @@ void item_name(const World *w, int item, char *out, size_t n)
     free(t);
 }
 
+/* CODE.2 1f74:37bc: a sack looks fuller for every three things in it. */
+int item_icon(const World *w, int item)
+{
+    int n = 0;
+    if (w->item[item].type == 4) for (int i = w->item[item].inside; i >= 0; i = w->item[i].next) n++;
+    return info(w, item)[OB_ICON] + (n + 2) / 3;
+}
+
 int item_weight(const World *w, int item)
 {
     int sum = info(w, item)[OB_WEIGHT];

@@ -38,7 +38,7 @@ switch that puts the original's behaviour back.
 Done: data readers, drawing, walking, doors, levers, plates, items, containers, worn gear, magic,
 the character panel, map, saves, Modern/Classic switch, monsters and fighting.
 
-**Git state:** everything up to the new controls and the skulls' lettering is committed and pushed, and was delivered
+**Git state:** everything up to the original's saves and the restyled screens is committed and pushed, and was delivered
 to the Windows desktop and the laptop on 2026-12-31; nobody has said yet how it runs there.
 
 The mockup (link in `work/local-notes.md`) has seven real frames. The owner asked for the roll text in
@@ -62,6 +62,14 @@ raised one blue, with its normal value after it, as in the original. In Modern, 
 Controls (approved): Modern fights with the mouse, aims throws with Q, has quick slots and shows keys on the gems; Classic
 has exactly the original's keys. Code: `on_key`, `og_key`, `pack_key`, `on_button`, `fight_on`, `draw_aim`, `draw_keys` in
 `src/main.c`. Quick slots are kept in the settings, by item type. Skulls speak in the original's large lettering (approved).
+
+The port's own screens use the original's art and lettering (`src/frame.c`, approved): the menu is a paragraph with
+underlined choices in Classic and a list in Modern, first letters work in both; the saves list, death box, parchment map,
+labels, hints and quick slots follow the same style. The map no longer marks levers and keyholes, as in the original.
+
+The original's saves load from the menu (`src/ogsave.c`, approved). Not carried over: name, face, conversations, boulders,
+gateways, spells in the air, the Warmonger's growth. Writing the original's format is not planned.
+
 Not tried on real Windows: Alt+F4 no longer closing the game, and the Sticky Keys question staying away.
 
 ## Next steps, in order
@@ -72,8 +80,6 @@ Not tried on real Windows: Alt+F4 no longer closing the game, and the Sticky Key
    Until then clicking a person says talking is not in yet, and the Kano Parchment that Otto gives
    lies on the floor in front of them (`magic_give_kano` in `src/magic.c`; remove it then).
 3. Character creation (now everyone starts as the same beginning sorcerer).
-0. **Asked for by the owner: loading the original's saves** (`*.SAV`). In progress.
-4. Sound and music, intro, ending, then MT-32. See `docs/plan.md`.
 
 ## Known gaps
 - Powers of enchanted worn gear (amulets and so on, effects 128 and up) do nothing apart from their armour

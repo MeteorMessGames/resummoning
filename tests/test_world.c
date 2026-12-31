@@ -1,4 +1,5 @@
 /* Usage: test_world <game folder>. Plays the rules without a window. */
+#include "../src/ogsave.h"
 #include "../src/rules.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -296,6 +297,34 @@ static void test_fight(Game *g)
     world_close(&w);
 }
 
+/* The original's own saves, if this copy of the game has any. */
+static void original_saves(const char *folder)
+{
+    static OgSave s[OG_SLOTS];
+    int n = og_list(folder, s, OG_SLOTS);
+    printf("%d saves from the original\n", n);
+    for (int i = 0; i < n; i++) {
+        CHECK(og_load(&w, folder, s[i].slot) == 0);
+        CHECK(w.no == s[i].level && w.played == s[i].played && w.moved == 2);
+        CHECK(level_walkable(w.levels[w.no], w.row, w.col) && w.levels[w.no]->known[w.row][w.col]);
+        CHECK(((w.hx + 10) >> 5) == w.row && ((w.hy + 28) >> 5) == w.col);
+        CHECK(w.magic.health > 0 && w.magic.health <= w.magic.health_max && w.magic.exp < w.fight.goal);
+        CHECK(w.fight.goal == 500 << (w.fight.level - 1) || w.fight.level > 10);
+        static uint8_t seen[ITEMS_MAX]; /* every item is in one place only */
+        int twice = 0;
+        memset(seen, 0, sizeof seen);
+        for (int l = 0; l < w.count; l++)
+            for (int k = 0; k < LEVEL_MAX * LEVEL_MAX; k++)
+                for (int it = w.levels[l]->sq[k / LEVEL_MAX][k % LEVEL_MAX].items; it >= 0; it = w.item[it].next) twice += seen[it]++ || !w.item[it].used;
+        for (int k = 0; k < w.fight.count; k++) for (int it = w.fight.c[k].items; it >= 0; it = w.item[it].next) twice += seen[it]++ || !w.item[it].used;
+        for (int k = 0; k < PACK_MAX; k++) if (w.pack[k] >= 0) twice += seen[w.pack[k]]++ || !w.item[w.pack[k]].used;
+        CHECK(!twice);
+        for (int k = 0; k < 500; k++) world_tick(&w);
+    }
+    int no = w.no;
+    CHECK(og_load(&w, "no such folder", 7) && w.no == no && w.count);
+}
+
 int main(int argc, char **argv)
 {
     static Game g;
@@ -446,6 +475,7 @@ int main(int argc, char **argv)
     world_close(&w);
     game_close(&g);
     if (!game_open(&g, argv[1])) { test_magic(&g); test_speed(&g); test_fight(&g); game_close(&g); }
+    if (!game_open(&g, argv[1])) { if (world_open(&w, &g) == 0) original_saves(argv[1]); world_close(&w); game_close(&g); }
     printf("%s\n", bad ? "FAILED" : "all rules ok");
     return bad != 0;
 }
