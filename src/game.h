@@ -10,7 +10,7 @@ typedef struct {
     uint8_t train_palette[768]; /* and so do the teachers in the story of a new hero */
     uint8_t *init;              /* INIT: tuning numbers and picture bases */
     size_t init_len;
-    int art_tiles, art_hero, art_npc, art_decor, art_icon, art_floor_item, art_worn, art_portrait, art_page, art_missile, art_held;
+    int art_tiles, art_hero, art_npc, art_decor, art_icon, art_floor_item, art_worn, art_portrait, art_page, art_missile, art_held, art_effect;
     uint8_t *talks, *words;     /* INTERACT: what people say; KEYWORDS: what can be asked */
     size_t talks_len, words_len;
     int talk_text;              /* TEXT number of the first line */

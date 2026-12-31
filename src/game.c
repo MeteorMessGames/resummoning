@@ -53,6 +53,7 @@ const char *game_open(Game *g, const char *folder)
     g->art_portrait = word(g->init, 6);
     g->art_page = word(g->init, 8);
     g->art_held = word(g->init, 10);
+    g->art_effect = word(g->init, 1);
     g->art_missile = g->art_held + 0x2E;
     g->start_level = g->init[g->init_len - 4];
     g->start_row = g->init[g->init_len - 3];

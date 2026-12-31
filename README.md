@@ -17,6 +17,8 @@ intro or ending yet.
 - Use or pick up: click it, or E for the nearest thing. Hold Alt to label everything in view.
 - Boulders: walk into one along the passage to send it rolling; in Modern also a click, or E beside it. Pillars slide when you
   walk against them with the keys.
+- Spheres: throw an activated one at its barrier. Seals: stand on the altar and drop them; in Modern a click on it, or E beside it,
+  sets all you carry. Esc, Space, Enter or a click skips the original's short scenes.
 - Talk: click somebody, or C for the nearest person or sign in view (in Modern also E beside them). Any key or a click
   goes on; click a red word to ask about it, or press its first letter (Shift in Classic). Pick a topic with the arrows and
   Enter or the mouse, or type any word. Esc or the right button ends it; in Modern you still get what was being given.

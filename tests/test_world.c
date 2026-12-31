@@ -539,13 +539,58 @@ static void test_floors(Game *g)
     fresh(3, 9, 29);
     world_enter(&w, 9, 30);
     lost = 2000 - w.magic.health;
-    CHECK(w.no != 3 && lost >= 4 && lost <= 20);
+    CHECK(w.no != 3 && lost >= 4 && lost <= 20 && w.effect == EFFECT_FALL);
+    w.effect = 0;
     fresh(3, 19, 3);
     w.facing = 2;
-    CHECK(world_push(&w, 19, 4, 0, 1) && w.no != 3 && w.magic.health == 2000);
+    CHECK(world_push(&w, 19, 4, 0, 1) && w.no != 3 && w.magic.health == 2000 && !w.effect);
     fresh(3, 19, 5);
     w.facing = 6;
     CHECK(world_push(&w, 19, 4, 0, -1) && w.no != 3 && w.magic.health < 2000);
+    world_close(&w);
+}
+
+static void test_quest(Game *g, const char *path)
+{
+    static const struct { int row, col, sphere; } barrier[3] = { { 4, 53, 201 }, { 7, 50, 203 }, { 10, 47, 205 } };
+    CHECK(world_open(&w, g) == 0);
+    world_go(&w, 16, 4, 52);
+    for (int i = 0; i < 3; i++) {
+        int r = barrier[i].row, c = barrier[i].col, at = barrier[i].sphere;
+        CHECK(!level_walkable(w.levels[16], r, c));
+        for (int t = 200; t <= 205; t++) if (t != at) CHECK(!rules_sphere(&w, rules_new_item(&w, t), r, c));
+        /* Thrown from three squares off, in whichever direction there is room. */
+        int thrown = 0;
+        for (int d = 0; d < 8 && !thrown; d += 2) {
+            const int8_t *v = g->walls.dir[d];
+            if (!level_walkable(w.levels[16], r - v[0], c - v[1]) || !level_walkable(w.levels[16], r - 2 * v[0], c - 2 * v[1])) continue;
+            for (int k = 0; k < w.fight.count; k++) if (w.fight.c[k].level == 16) w.fight.c[k].live = 0;
+            world_go(&w, 16, r - 2 * v[0], c - 2 * v[1]);
+            w.facing = d;
+            w.fight.cool[0] = w.fight.cool[1] = 0;
+            w.pack[SLOT_LEFT] = -1;
+            put_on(SLOT_RIGHT, at);
+            CHECK(hero_attack(&w, 0, 2, -1));
+            thrown = 1;
+        }
+        for (int k = 0; k < 40 && !w.effect; k++) world_tick(&w);
+        CHECK(thrown && w.effect == EFFECT_SPHERE + i && level_walkable(w.levels[16], r, c));
+        w.effect = 0;
+    }
+    /* The altar: five do nothing, a save remembers them, the sixth opens the wall. */
+    world_go(&w, 5, 6, 50);
+    int slot = 0;
+    while (slot < SLOT_HEAD && w.pack[slot] >= 0) slot++;
+    for (int i = 0; i < 6; i++) {
+        CHECK(!level_walkable(w.levels[5], 4, 50) && !w.effect);
+        w.pack[slot] = (int16_t)rules_new_item(&w, 192 + (i * 5) % 6);
+        w.small_pack = i & 1;
+        if (i & 1) CHECK(world_use_kind(&w, 5, 50) == USE_NONE && world_drop(&w, slot, 5, 50));
+        else { CHECK(world_use_kind(&w, 5, 50) == USE_SEAL); world_use(&w, 5, 50); }
+        CHECK(w.pack[slot] < 0 && w.levels[5]->sq[5][50].items < 0);
+        if (i == 3) CHECK(world_save(&w, path) == 0 && world_load(&w, path) == 0);
+    }
+    CHECK(w.effect == EFFECT_SEALS && level_walkable(w.levels[5], 4, 50) && level_walkable(w.levels[5], 4, 51));
     world_close(&w);
 }
 
@@ -982,7 +1027,7 @@ int main(int argc, char **argv)
     game_close(&g);
     }
     if (part != 1 && !game_open(&g, argv[1])) {
-        if (part != 3) { test_talk(&g); test_magic(&g); test_speed(&g); test_rocks(&g, path); test_gear(&g, path); test_floors(&g); test_create(&g, path); }
+        if (part != 3) { test_talk(&g); test_magic(&g); test_speed(&g); test_rocks(&g, path); test_gear(&g, path); test_floors(&g); test_quest(&g, path); test_create(&g, path); }
         if (part != 2) test_fight(&g);
         game_close(&g);
     }

@@ -19,6 +19,7 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
 | `src/rules.h` | what the rules files share |
 | `src/hud.c` | the original's stone panel, drawn into 320x200 pixels |
 | `src/ui.c` | the item being carried, at any size |
+| `src/effects.c` | the original's picture effects, drawn over the last view while the game waits: a fall, the altar, spheres |
 | `src/frame.c` | menus and boxes from the original's art: vine frame, black glass, blue outline |
 | `src/main.c` | window, input, walking, routes, camera, menus, everything on screen |
 | `tests/test_world.c` | plays the rules on the real levels, tests saves |

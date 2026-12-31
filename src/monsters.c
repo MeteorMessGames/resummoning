@@ -692,7 +692,11 @@ static void missile_flies(World *w, Missile *m)
     const int8_t *d = w->game->walls.dir[m->dir];
     for (int k = 0; k < 2; k++) { /* two of the original's clock ticks */
         int x = m->x + d[0] * by, y = m->y + d[1] * by;
-        if (!level_walkable(world_level(w), x >> 5, y >> 5) || world_blocked(w, x >> 5, y >> 5) || rocks_hit_by(w, x, y) >= 0 || gateway_hit_by(w, x, y)) { land(w, m); return; }
+        if (!level_walkable(world_level(w), x >> 5, y >> 5) || world_blocked(w, x >> 5, y >> 5) || rocks_hit_by(w, x, y) >= 0 || gateway_hit_by(w, x, y)) {
+            if (rules_sphere(w, m->item, x >> 5, y >> 5)) m->live = 0;
+            else land(w, m);
+            return;
+        }
         m->x = (int16_t)x;
         m->y = (int16_t)y;
         int i = monsters_hit_by(w, x, y, m->by_hero, m->left > 125), kind = m->arrow ? HIT_MISSILE : HIT_WEAPON;

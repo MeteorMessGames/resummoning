@@ -5,6 +5,7 @@
 
 /* Messages in the player's TEXT file. */
 enum { TEXT_LEVER_STUCK = 0x86, TEXT_FITS_NOTHING = 0x87, TEXT_DOES_NOT_FIT = 0x8F, TEXT_TWO_HANDS = 0x85, TEXT_WOULD_LOSE = 0x72 };
+enum { SEAL = 192, SEALS = 6, SPHERE = 201, ALTAR = 0x28 }; /* Seal One; the first active sphere, the others 2 further on */
 
 static int script_depth;
 static void run_script(World *w, int n);
@@ -326,6 +327,7 @@ void world_floor_beat(World *w)
 /* CODE.2 0048:4529: down a pit, or down stairs from the wrong side. */
 static void fall(World *w, const Square *s)
 {
+    w->effect = EFFECT_FALL;
     hero_hurt(w, dice(w, 4, 5), 0, HIT_WEAPON);
     follow_link(w, s);
 }
@@ -449,6 +451,45 @@ static void switch_square(World *w, int how, int row, int col)
     }
 }
 
+/* CODE.2 0048:2cee: each barrier has its own sphere, which must have been activated. */
+int rules_sphere(World *w, int item, int row, int col)
+{
+    Level *lv = world_level(w);
+    int kind = w->item[item].type - SPHERE;
+    if (kind < 0 || kind > 4 || kind % 2 || !inside(lv, row, col) || !(lv->sq[row][col].flags & SQ_GATE)) return 0;
+    Gate *g = &lv->gates[lv->sq[row][col].value];
+    if ((g->state & 7) != 5 + kind / 2) return 0;
+    g->state = 4;
+    lv->tile[row][col] = 0x1B;
+    rules_free_item(w, item);
+    w->effect = EFFECT_SPHERE + kind / 2;
+    w->effect_row = row;
+    w->effect_col = col;
+    w->dirty = 1;
+    return 1;
+}
+
+static int is_seal(const World *w, int slot) { return w->pack[slot] >= 0 && w->item[w->pack[slot]].type >= SEAL && w->item[w->pack[slot]].type < SEAL + SEALS; }
+
+/* CODE.2 0048:4b45: the altar keeps the seals, and with all six the wall behind it opens. */
+static void set_seal(World *w, int slot, int row, int col)
+{
+    Level *lv = world_level(w);
+    Square *s = &lv->sq[row][col];
+    int before = s->value, n = 0;
+    s->value |= (uint8_t)(1 << (w->item[w->pack[slot]].type - SEAL));
+    rules_free_item(w, w->pack[slot]);
+    w->pack[slot] = -1;
+    for (int i = 0; i < SEALS; i++) n += s->value >> i & 1;
+    if (!w->small_pack) snprintf(w->say, sizeof w->say, "%d of 6 seals are in place.", n); /* the original says nothing */
+    if (n < SEALS || before == s->value || row < 1 || col < 1 || col + 2 >= lv->w) return;
+    w->say[0] = 0;
+    w->effect = EFFECT_SEALS;
+    lv->tile[row - 1][col] = lv->tile[row - 1][col + 1] = 0x1B;
+    lv->tile[row - 1][col - 1] = lv->tile[row - 1][col + 2] = 3;
+    w->dirty = 1;
+}
+
 void rules_open_gate(World *w, int row, int col) { switch_square(w, 0, row, col); }
 
 /* CODE.2 1f74:2872: script n is a count, then that many 5-byte commands. */
@@ -542,6 +583,7 @@ int world_use_kind(World *w, int row, int col)
     const Thing *th = s->flags & SQ_THING ? level_thing(lv, row, col) : NULL;
     if (th) return th->kind == THING_SIGN ? USE_SIGN : USE_LADDER;
     if (!w->small_pack && rocks_resting(w, row, col) >= 0) return abs(row - w->row) == 1 && abs(col - w->col) == 1 ? USE_NONE : USE_PUSH; /* Modern */
+    if (t == ALTAR && !w->small_pack) for (int i = 0; i < PACK_MAX; i++) if (is_seal(w, i)) return USE_SEAL; /* Modern */
     if (s->items >= 0) return USE_TAKE;
     if (t == 0x19 || t == 0x1A) return USE_LEVER;
     if ((t == 0x17 || t == 0x18) && (s->flags & SQ_PLATE)) return USE_SLOT;
@@ -587,6 +629,9 @@ void world_use(World *w, int row, int col)
         lv->tile[row][col] = (uint8_t)(0x19 + !side);
         run_script(w, lv->plates[s->value].script[side]);
     } else if (kind == USE_SLOT) use_slot(w, s);
+    else if (kind == USE_SEAL) {
+        for (int i = 0; i < PACK_MAX; i++) if (is_seal(w, i)) set_seal(w, i, row, col);
+    }
     else if (kind == USE_PUSH) {
         int dr = row - w->row, dc = col - w->col;
         if (abs(dr) + abs(dc) == 1) rock_roll(w, rocks_resting(w, row, col), dr ? (dr > 0 ? 4 : 0) : dc > 0 ? 2 : 6, 0);
@@ -681,6 +726,7 @@ int world_drop(World *w, int slot, int row, int col)
     if (slot < 0 || slot >= PACK_MAX || w->pack[slot] < 0 || !inside(lv, row, col)) return 0;
     int t = lv->tile[row][col];
     if (t < 0x17 || t > 0x28) return 0;
+    if (t == ALTAR && is_seal(w, slot)) { set_seal(w, slot, row, col); return 1; }
     if (swallows(w, w->no, row, col)) { rules_text(w, TEXT_WOULD_LOSE, NULL); return 0; }
     int item = w->pack[slot];
     w->pack[slot] = -1;

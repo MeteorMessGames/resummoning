@@ -15,6 +15,7 @@ void rules_land(World *w);            /* they stop levitating */
 void rules_weigh(World *w, int level, int row, int col, int by);
 void rules_script(World *w, int n);   /* a level's own script, as plates and levers run */
 void rules_open_gate(World *w, int row, int col);
+int rules_sphere(World *w, int item, int row, int col);   /* a sphere hits (row, col): 1 if it was a barrier's own, and both are gone */
 int rules_free_slot(const World *w);
 void rules_numbers(World *w, uint32_t id, int a, int b);  /* a message with one or two %d */
 int rules_portal(World *w, int *row, int *col);           /* 1 if there is a working portal; gives where it leads */

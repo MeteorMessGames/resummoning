@@ -2,6 +2,7 @@
  * Nothing here knows about windows or drawing. */
 #ifndef WORLD_H
 #define WORLD_H
+#include "effects.h"
 #include "game.h"
 #include "gear.h"
 #include "magic.h"
@@ -37,6 +38,7 @@ typedef struct World {
     Rock rock[ROCKS_MAX];
     int rock_count;
     int tx, ty, stride;          /* not saved: where the floor was last felt, and units walked since */
+    int effect, effect_row, effect_col; /* not saved: the picture effect to show now, and the square of a flash */
     int warned;                  /* not saved: which floor the hero was told about */
     int bumped, heavy;           /* not saved: clock ticks until a push counts again; the hero is pushing a pillar */
     Talk talk;                   /* not saved */
@@ -65,7 +67,7 @@ int world_walkable(const World *w, int row, int col); /* for the hero, who may l
 /* Archways, ladders: walking against the square in direction dr, dc. Returns 1 if it led somewhere. */
 int world_push(World *w, int row, int col, int dr, int dc);
 
-enum { USE_NONE, USE_SIGN, USE_LADDER, USE_LEVER, USE_SLOT, USE_ARCH, USE_TAKE, USE_PUSH };
+enum { USE_NONE, USE_SIGN, USE_LADDER, USE_LEVER, USE_SLOT, USE_ARCH, USE_TAKE, USE_PUSH, USE_SEAL };
 int world_use_kind(World *w, int row, int col);  /* what using this square would do */
 void world_use(World *w, int row, int col);
 int world_take(World *w, int row, int col, int item); /* item -1: the top one. Returns pack slot or -1 */

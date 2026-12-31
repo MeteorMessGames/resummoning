@@ -96,6 +96,10 @@ typedef struct {
     char link_letter[10];
     int packing, pack_at;                 /* Classic: the keys move the pointer over the pack, and the slot it is on */
     double since_save;
+    int effect, effect_x, effect_y;       /* the picture effect going on over the last view, or 0; where, in scr */
+    double effect_t;                      /* clock ticks since it began */
+    int hero_x, hero_y;                   /* where the hero was drawn last, in scr */
+    double seen_x, seen_y;                /* and the camera */
     Glide glide[CREATURES_MAX];
     Glide rolling[ROCKS_MAX];
     int glide_level;                      /* the level they were last worked out for */
@@ -107,6 +111,7 @@ typedef struct {
     SDL_Texture *tex;
     Screen scr, plate;
     int plate_size;
+    uint8_t *under;                       /* the last view, for effects to go over */
 } App;
 
 /* Row and column step for each facing, clockwise from screen up-left. */
@@ -274,10 +279,36 @@ static void place(App *a)
     SDL_SetWindowTitle(a->win, title);
 }
 
+static void slide(App *a, double to);
+
+/* CODE.2 0048:9d35: a picture by the hero as drawn last, or a flash over a square. */
+static void begin_effect(App *a)
+{
+    World *w = &a->world;
+    int width, height, x = a->hero_x - 16, y = a->hero_y - 16;
+    a->effect = w->effect;
+    a->effect_t = 0;
+    w->effect = EFFECT_NONE;
+    if (effect_framed(a->effect, &width, &height)) {
+        int right = a->view_w - 8 - width, low = (a->classic ? 128 : a->view_h - a->hud_lines) - 8 - height;
+        x = x > right ? right : x;
+        y = y > low ? low : y;
+        x = x < 8 ? 8 : x;
+        y = y < 8 ? 8 : y;
+    } else {
+        x = square_x(w->effect_row, w->effect_col) - 4 - (int)floor(a->seen_x);
+        y = square_y(w->effect_row, w->effect_col) - 12 - (int)floor(a->seen_y);
+    }
+    a->effect_x = x;
+    a->effect_y = y;
+    if (a->classic) slide(a, 0);
+}
+
 /* Shows whatever the rules just did. */
 static void settle(App *a)
 {
     World *w = &a->world;
+    if (w->effect) begin_effect(a);
     if (w->moved) {
         int new_level = w->moved == 2;
         place(a);
@@ -912,6 +943,11 @@ static void update(App *a, double dt)
         a->about = a->about % 3 ? a->about + 1 : 0;
     }
     slide_keys(a, dt);
+    if (a->effect) { /* the game waits */
+        a->effect_t += dt * CLOCK_RATE / 10;
+        if (a->effect_t >= effect_ticks(a->effect)) a->effect = EFFECT_NONE;
+        return;
+    }
     a->talk_since += dt;
     if (a->menu_open || a->memo_open || a->page[0] || a->map_open || a->world.fight.dead || a->world.talk.show) return;
     a->world.played += dt;
@@ -974,10 +1010,13 @@ static void resize(App *a)
     w = a->view_w + 1; /* a spare pixel lets the view slide smoothly */
     h = a->view_h + 1;
     if (a->tex && w == a->scr.w && h == a->scr.h) return;
-    uint8_t *px = malloc((size_t)w * h);
+    uint8_t *px = calloc((size_t)w, (size_t)h);
     SDL_Texture *t = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
-    if (!px || !t) { free(px); if (t) SDL_DestroyTexture(t); return; }
+    uint8_t *under = calloc((size_t)w, (size_t)h);
+    if (!px || !t || !under) { free(px); free(under); if (t) SDL_DestroyTexture(t); return; }
     free(a->scr.px);
+    free(a->under);
+    a->under = under;
     if (a->tex) SDL_DestroyTexture(a->tex);
     a->scr = (Screen){ w, h, px };
     a->tex = t;
@@ -1892,7 +1931,7 @@ static void draw_menu(App *a)
 
 static void use_name(App *a, int kind, int r, int c, char *out, size_t n)
 {
-    static const char *const word[] = { "", "Speak", "Climb", "Pull lever", "Keyhole", "Go through", "", "Push" };
+    static const char *const word[] = { "", "Speak", "Climb", "Pull lever", "Keyhole", "Go through", "", "Push", "Set the seals" };
     snprintf(out, n, "%s", word[kind]);
     if (kind == USE_SLOT && lv_of(a)->tile[r][c] == 0x18) snprintf(out, n, "Slot");
     if (kind != USE_TAKE) return;
@@ -2432,15 +2471,8 @@ static void draw_death(App *a)
     plate_show(a, x, y, k);
 }
 
-static void draw(App *a)
+static void draw_scene(App *a, double cx, double cy)
 {
-    int pitch;
-    double cx, cy;
-    void *px;
-    resize(a);
-    if (a->creating) { draw_create(a); return; }
-    if (!a->tex) return;
-    camera(a, &cx, &cy);
     if (a->trace) printf("%.3f %.3f %d %d %.3f %.3f\n", (a->col - a->row) * 32, (a->col + a->row) * 16, a->hero.facing, a->hero.step, cx, cy);
     Actor actors[128];
     int walking = a->hero.step, count = gather(a, actors, 128);
@@ -2451,6 +2483,28 @@ static void draw(App *a)
     if (!a->classic && !a->world.fight.dead) draw_aim(a, (int)floor(cx), (int)floor(cy));
     draw_magic(a, (int)floor(cx), (int)floor(cy));
     draw_fight(a, (int)floor(cx), (int)floor(cy));
+    memcpy(a->under, a->scr.px, (size_t)a->scr.w * a->scr.h);
+    a->seen_x = cx;
+    a->seen_y = cy;
+    a->hero_x = square_x(a->hero.row, a->hero.col) + a->hero.dx - (int)floor(cx);
+    a->hero_y = square_y(a->hero.row, a->hero.col) + a->hero.dy - (int)floor(cy);
+}
+
+static void draw(App *a)
+{
+    int pitch;
+    double cx, cy;
+    void *px;
+    resize(a);
+    if (a->creating) { draw_create(a); return; }
+    if (!a->tex) return;
+    camera(a, &cx, &cy);
+    if (a->effect) {
+        cx = a->seen_x;
+        cy = a->seen_y;
+        memcpy(a->scr.px, a->under, (size_t)a->scr.w * a->scr.h);
+        effect_draw(&a->scr, &a->game, a->effect, a->effect_t, a->effect_x, a->effect_y);
+    } else draw_scene(a, cx, cy);
     if (SDL_LockTexture(a->tex, NULL, &px, &pitch) == 0) {
         for (int y = 0; y < a->scr.h; y++) {
             uint32_t *d = (uint32_t *)((char *)px + y * pitch);
@@ -2468,7 +2522,7 @@ static void draw(App *a)
     SDL_RenderSetClipRect(a->ren, &view);
     SDL_RenderCopy(a->ren, a->tex, NULL, &to);
     SDL_RenderSetClipRect(a->ren, NULL);
-    if (!a->classic && !a->map_open && !a->menu_open && !a->memo_open && !a->page[0] && !a->talk_open) { draw_labels(a); draw_names(a); }
+    if (!a->classic && !a->map_open && !a->menu_open && !a->memo_open && !a->page[0] && !a->talk_open && !a->effect) { draw_labels(a); draw_names(a); }
     if (a->map_open) draw_map(a);
     else { draw_panel(a); if (!a->classic) draw_keys(a); }
     if (!a->map_open && !a->menu_open) { draw_slot_label(a); draw_carried(a); }
@@ -2476,7 +2530,7 @@ static void draw(App *a)
     if (a->talk_open) draw_talk(a);
     if (a->page[0]) draw_speech(a, a->page);
     else if (a->toast_left > 0 && !a->menu_open && !a->talk_open && !(a->memo_open && !a->classic) && !fits_strip(a)) draw_note(a, a->toast);
-    if (a->world.fight.dead) draw_death(a);
+    if (a->world.fight.dead && !a->effect) draw_death(a);
     if (a->menu_open && a->old_open) draw_old(a);
     else if (a->menu_open) draw_menu(a);
 }
@@ -3025,6 +3079,7 @@ static void on_key(App *a, SDL_Keysym k)
 {
     int r, c;
     if (k.sym == SDLK_F11 || (k.sym == SDLK_RETURN && (k.mod & KMOD_ALT))) { set_full(a); return; }
+    if (a->effect) { if (k.sym == SDLK_ESCAPE || k.sym == SDLK_SPACE || k.sym == SDLK_RETURN) a->effect = EFFECT_NONE; return; }
     if (a->talk_open) { talk_key(a, k); return; }
     if (a->menu_open && a->old_open) { old_key(a, k.sym); return; }
     if (a->menu_open && a->asking) { /* any key but Y is no */
@@ -3110,6 +3165,7 @@ static void right_click(App *a)
 
 static void on_button(App *a, int button)
 {
+    if (a->effect) { a->effect = EFFECT_NONE; a->hold = 1e9; return; }
     if (a->talk_open) { talk_button(a, button); return; }
     if (a->menu_open && a->old_open) {
         int i = old_hit(a);
@@ -3322,7 +3378,7 @@ int main(int argc, char **argv)
             else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_RIGHT) { if (a.fire == SDL_BUTTON_RIGHT) a.fire = 0; }
             else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT) { mouse_at(&a, e.button.x, e.button.y); end_drag(&a); if (a.fire == SDL_BUTTON_LEFT) a.fire = 0; }
             else if (e.type == SDL_MOUSEWHEEL && e.wheel.y && a.menu_open && a.old_open) old_move(&a, a.old_at + (e.wheel.y < 0 ? 1 : -1));
-            else if (e.type == SDL_MOUSEWHEEL && a.talk_open) ;
+            else if (e.type == SDL_MOUSEWHEEL && (a.talk_open || a.effect)) ;
             else if (e.type == SDL_MOUSEWHEEL && e.wheel.y && slot_at(&a) >= 0) { /* more shelves */
                 a.world.shelf_page = e.wheel.y < 0 && shelf_more(&a.world);
             } else if (e.type == SDL_MOUSEWHEEL && e.wheel.y && !a.classic) {

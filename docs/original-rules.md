@@ -132,6 +132,13 @@ kind of level is header word 11. Levitation keeps the hero from all of it.
   each beat hurt for 1. What falls in is lost, except on a plate; the hero may not drop things (0048:4b45, TEXT 0x72).
 - An open pit does 4d5 to whoever falls in. Stairs down (0x25) do too, unless the hero comes facing right, down and right, or down.
 
+## Spheres and seals
+Read from the code, not compared in DOSBox.
+- Gate states 5, 6 and 7 are the barriers on level 16. Only a thrown sphere of its own kind, once activated (201, 203, 205), removes one; both are
+  gone, with sparks (CODE.2 0048:2cee, 1f74:2bda). Any other sphere lands as usual.
+- The altar (tile 0x28, level 5) uses up a seal (192 to 197) the hero drops on it and keeps a bit for each in the square's value. With all six the
+  wall behind opens (end of 0048:4b45), with a picture (27b6:20bf).
+
 ## Boulders and pillars
 CODE.2 0048:c5fe (rolling), c5a7 (start), c491 (the hero's push), aa1b (pillars), 45f8 (plates, portals, pits); pushing checked in DOSBox.
 - A boulder moves 8 units every 4 clock ticks. Walking into one along a row or column sends it off; it stops at the first thing it
