@@ -14,6 +14,7 @@ enum { INIT_WORN_AT = 0x1D, INIT_MARBLE = 0x1EF, TEXT_LEVEL = 0x15, TEXT_WEIGHT 
 int hud_open(Hud *h, const Game *g)
 {
     memset(h, 0, sizeof *h);
+    h->why = -1;
     return font_load(&g->res, 1, &h->font, h->width);
 }
 
@@ -59,6 +60,23 @@ int hud_text_width(const Hud *h, const char *s)
 static void text(Hud *h, int x, int y, const char *s)
 {
     for (; *s; s++) { put(h, &h->font, glyph(*s), x, y); x += h->width[glyph(*s)]; }
+}
+
+/* CODE.2 1f74:6ec8: a changed attribute is followed by its normal value. The lettering has
+ * its own digits for raised (from 1) and lowered (from 11), and a dot at '$'. */
+static void stat(Hud *h, int x, int y, int now, int normal)
+{
+    char s[24], n[12];
+    now = now < 0 ? 0 : now;
+    normal = normal < 0 ? 0 : normal;
+    snprintf(s, sizeof s, "%d", now);
+    if (now != normal) {
+        for (char *p = s; *p; p++) *p = (char)(*p - '0' + (now < normal ? 11 : 1));
+        x += 4 - hud_text_width(h, s);
+        snprintf(n, sizeof n, "$%d", normal);
+        strcat(s, n);
+    }
+    text(h, x, y, s);
 }
 
 void hud_text_on(const Hud *h, Screen *s, int x, int y, const char *t)
@@ -151,6 +169,31 @@ static void describe(Hud *h, World *w, int slot)
     }
 }
 
+/* Our addition, for Modern. The original only shows the two numbers. */
+int hud_why(const World *w, int a, char line[WHY_MAX][WHY_LEN])
+{
+    static const char *const name[ATTRIBUTES] = { "Strength", "Agility", "Endurance", "Accuracy", "Talent", "Power" };
+    const Magic *m = &w->magic;
+    int n = 0, load = a == AGILITY ? hero_agility(w) - m->attribute[AGILITY] : 0, rage = 0;
+    if (m->timer[T_RAGE]) rage = a == STRENGTH || a == ENDURANCE ? 2 : a == AGILITY ? -2 : 0;
+    int tired = a == ENDURANCE ? w->fight.tired : 0;
+    if (!load && !rage && !tired && !m->timer[a]) return 0;
+    snprintf(line[n++], WHY_LEN, "%s %d, normally %d", name[a], hero_now(w, a), hero_normal(w, a));
+    if (load > 0) snprintf(line[n++], WHY_LEN, "+%d light load", load);
+    int carried = pack_weight(w);
+    if (load < 0) snprintf(line[n++], WHY_LEN, "%d too heavy: %d.%d of %d kg", load, carried / 2, carried % 2 * 5, m->attribute[STRENGTH] * 5);
+    if (tired) snprintf(line[n++], WHY_LEN, "-%d tired, passes with time", tired);
+    if (rage) snprintf(line[n++], WHY_LEN, "%+d battle rage", rage);
+    if (m->timer[a]) snprintf(line[n++], WHY_LEN, "+2 magic, wears off");
+    return n;
+}
+
+int hud_stat_at(const Hud *h, int x, int y)
+{
+    if (h->page || x < 194 || x >= 304 || y < 86 || y >= 116) return -1;
+    return (y - 86) / 10 + (x >= 249 ? 3 : 0);
+}
+
 static void attack_buttons(Hud *h, World *w)
 {
     for (int hand = 0; hand < 2; hand++) { /* right hand on top */
@@ -219,9 +262,8 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
     marble(h, g, 80, 194, 40, 108, 0x70);
     static const char *const attribute[6] = { "st:", "ag:", "en:", "ac:", "tl:", "pw:" };
     for (int i = 0; i < 6 && h->page == 0; i++) {
-        snprintf(s, sizeof s, "%d", i == AGILITY ? hero_agility(w) : m->attribute[i]); /* as the original: with the load */
         text(h, 198 + 54 * (i / 3), 87 + 10 * (i % 3), attribute[i]);
-        text(h, 228 + 54 * (i / 3), 87 + 10 * (i % 3), s);
+        stat(h, 228 + 54 * (i / 3), 87 + 10 * (i % 3), hero_now(w, i), hero_normal(w, i));
     }
     static const char *const arms[WEAPONS] = { "Blades", "Axes", "Spears", "Bows" };
     for (int i = 0; i < 4 && h->page > 0; i++) {
@@ -232,7 +274,10 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
     put(h, game_image(gm, ART_BLUE_GEM), 0, 102, 128);
     marble(h, g, 136, 110, 56, 192, 0x80);
     if (held >= 0) over = held;
+    char why[WHY_MAX][WHY_LEN];
+    int lines;
     if (over >= 0 && over < PACK_MAX && w->pack[over] >= 0) describe(h, w, over);
+    else if (h->why >= 0 && (lines = hud_why(w, h->why, why)) > 0) for (int i = 0; i < lines; i++) text(h, 118, 146 + 10 * i, why[i]);
     else {
         put(h, game_image(gm, ART_CREST), 0, 228, 139);
         text(h, 118, 148, message(w, TEXT_LEVEL + (w->fight.level > 12 ? 11 : w->fight.level - 1), s, sizeof s));

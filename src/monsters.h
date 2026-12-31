@@ -62,6 +62,8 @@ int attack_near(const struct World *w, int creature);     /* close enough to hit
 int hero_attack(struct World *w, int hand, int button, int target);
 
 int hero_agility(const struct World *w);                  /* with what the load adds or takes */
+int hero_now(const struct World *w, int attribute);       /* what the rules use at this moment */
+int hero_normal(const struct World *w, int attribute);    /* without load, tiredness, runes and rage */
 /* Clock ticks between the hero's turns: how fast they walk, recover from a blow and cast. */
 int hero_delay(const struct World *w);
 int hero_armour(const struct World *w);

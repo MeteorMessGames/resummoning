@@ -17,6 +17,8 @@ corner at screen (y - x + 16, (x + y) / 2). The hero in the middle of a square i
   -1 Swiftness; -1 battle rage; + (10 - endurance) / 2 + 1 with endurance under 10; never less than 1.
 - Load: under strength in half kilograms gives agility +1. From strength * 5 kg up, n = 1 more for each further 10 kg:
   agility - n and delay + n + 1.
+- The panel (CODE.2 1f74:6ec8) shows a changed attribute as now, dot, normal. The font has digits for raised from
+  character 1 and for lowered from 11; the dot is '$'. DS:6d82 holds the values now, DS:6d88 the normal ones.
 - The hero walks 8 pixels each turn. Attack recovery, casting and poison also go by the hero's turns.
 - Checked: two of the original's saves hold 5, -2, -1 (delay 2), and filmed in DOSBox both take a step every 0.11 s.
 - Classic gives back spell points at the original's pace, a quarter of Modern's.

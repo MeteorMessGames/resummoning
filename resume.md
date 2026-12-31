@@ -56,7 +56,8 @@ What the combat visuals are:
 
 Since then: enemies glide between their moves in Modern with halfway walking pictures (mockup approved), the hero's
 speed comes from the original's formula, spell bolts fly at the original's speed (they were half), and Shift to run is gone.
-The panel's agility includes what the load does to it, as in the original (approved).
+The panel's agility includes what the load does to it, as in the original (approved). A lowered attribute is red and a
+raised one blue, with its normal value after it, as in the original. In Modern, pointing at one says why (approved).
 
 ## Next steps, in order
 1. Try on screen what has only been tested as rules or not at all: bows, throwing, attack spells and

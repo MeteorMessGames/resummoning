@@ -1063,6 +1063,8 @@ static void draw_panel(App *a)
     int x, y, s = panel_at(a, &x, &y), pitch;
     void *px;
     const char *say = a->toast_left > 0 && fits_strip(a) ? a->toast : NULL;
+    int hx, hy;
+    a->hud.why = !a->classic && panel_hit(a) == HUD_STATS && panel_mouse(a, &hx, &hy) ? hud_stat_at(&a->hud, hx, hy) : -1;
     hud_draw(&a->hud, &a->world, slot_at(a), a->drag, say);
     if (SDL_LockTexture(a->panel, NULL, &px, &pitch) == 0) {
         for (int r = 0; r < PANEL_H; r++)
@@ -1102,6 +1104,16 @@ static void draw_slot_label(App *a)
         SDL_FRect b = { a->mx - w / 2, a->my - h - 8.0f * k, w, h };
         ui_box(&a->ui, b, panel, edge);
         ui_text(&a->ui, b.x + 7 * a->ui.scale, b.y + 3 * a->ui.scale, 16, ink, line);
+        return;
+    }
+    char why[WHY_MAX][WHY_LEN];
+    int lines = a->hud.why >= 0 && a->drag < 0 && a->lift <= 100 ? hud_why(&a->world, a->hud.why, why) : 0;
+    if (lines) {
+        float w = 0, u = a->ui.scale, h = (6 + 20 * lines) * u;
+        for (int i = 0; i < lines; i++) { float t = ui_width(&a->ui, why[i], 16) + 14 * u; if (t > w) w = t; }
+        SDL_FRect b = { a->mx - w / 2, a->my - h - 8.0f * k, w, h };
+        ui_box(&a->ui, b, panel, edge);
+        for (int i = 0; i < lines; i++) ui_text(&a->ui, b.x + 7 * u, b.y + (3 + 20 * i) * u, 16, ink, why[i]);
         return;
     }
     if (a->classic || s < 0 || a->drag >= 0 || a->world.pack[s] < 0 || a->lift > 100) return;

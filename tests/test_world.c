@@ -197,6 +197,14 @@ static void test_speed(Game *g)
     int over = (load - 160) / 20 + 1, agility = 12 - over;
     CHECK(load >= 160 && hero_agility(&w) == agility);
     CHECK(hero_delay(&w) == 5 - 2 + over + 1 + (agility < 10 ? 10 - agility : 0));
+    /* What the panel sets beside a changed attribute */
+    for (int i = 0; i < PACK_MAX; i++) w.pack[i] = -1;
+    CHECK(hero_now(&w, AGILITY) == 13 && hero_normal(&w, AGILITY) == 12);
+    w.fight.tired = 3; CHECK(hero_normal(&w, ENDURANCE) == 18 && hero_now(&w, ENDURANCE) == 15); w.fight.tired = 0;
+    m->timer[POWER] = 1; CHECK(hero_normal(&w, POWER) == m->attribute[POWER] - 2); m->timer[POWER] = 0;
+    m->timer[T_RAGE] = 1;
+    CHECK(hero_normal(&w, STRENGTH) == 14 && hero_normal(&w, ENDURANCE) == 13 && hero_normal(&w, AGILITY) == 14);
+    m->timer[T_RAGE] = 0;
     /* Attacks recover on the hero's turns: 6 turns of 2 clock ticks are 6 ticks here, of 4 are 12. */
     for (int i = 0; i < PACK_MAX; i++) w.pack[i] = -1;
     for (int d = 2; d <= 4; d += 2) {

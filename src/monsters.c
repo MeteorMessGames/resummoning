@@ -277,6 +277,17 @@ int hero_agility(const World *w)
     return w->magic.attribute[AGILITY] - over + (!over && light);
 }
 
+int hero_now(const World *w, int a) { return a == AGILITY ? hero_agility(w) : w->magic.attribute[a]; }
+
+/* The original keeps these apart (DS:6d88). Here they follow from what is running. */
+int hero_normal(const World *w, int a)
+{
+    const Magic *m = &w->magic;
+    int n = m->attribute[a] - (m->timer[a] ? 2 : 0);
+    if (m->timer[T_RAGE]) n -= a == STRENGTH || a == ENDURANCE ? 2 : a == AGILITY ? -2 : 0;
+    return n + (a == ENDURANCE ? w->fight.tired : 0);
+}
+
 /* CODE.2 1f74:19bd and 1f74:7708. Sandals and boots help, by their effect numbers (1f74:1d06). */
 int hero_delay(const World *w)
 {
