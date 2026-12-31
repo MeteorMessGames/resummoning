@@ -1,0 +1,11 @@
+# Original game data (copyrighted) - never commit
+/SUMMON/
+*.SAV
+*.sav
+# MT-32 ROMs - never commit
+*.ROM
+*.rom
+# Local toolchain, decompiler output, extracted assets, DOSBox reference copy
+/tools/
+/work/
+/build*/
