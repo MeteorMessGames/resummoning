@@ -4,7 +4,7 @@
 
 /* Effect numbers in OBJECTS byte 12. Speed is in hero_delay. */
 enum { GEAR_CHAIN = 140, GEAR_PLATE, GEAR_FEAR, GEAR_LEVITATE, GEAR_ARCHER, GEAR_PROTECT = 150, GEAR_HEAL = 151, GEAR_AXES = 159,
-       GEAR_AMULET = 176, GEAR_AMULET_END = 193, GEAR_LUCK = 195, GEAR_UNSEEN = 199, GEAR_POINTS = 204, GEAR_MIRROR = 219 };
+       GEAR_AMULET = 176, GEAR_AMULET_END = 193, GEAR_LUCK = 195, GEAR_UNSEEN = 199, GEAR_POINTS = 204, GEAR_FIREPROOF = 207, GEAR_MIRROR = 219 };
 
 struct World;
 int gear_worn(const struct World *w, int effect);  /* how many of the figure's things do this */

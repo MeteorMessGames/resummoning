@@ -4,7 +4,7 @@
 #include <string.h>
 
 /* Messages in the player's TEXT file. */
-enum { TEXT_WEAPON_CLASS = 0x2E, TEXT_TOO_CLOSE = 0x28, TEXT_ABSORBED = 0x3A, TEXT_GAINED = 0x44, TEXT_NO_QUIVER = 0x48, TEXT_NO_ARROWS = 0x49,
+enum { TEXT_WEAPON_CLASS = 0x2E, TEXT_NO_THROW = 0x70, TEXT_ARMS_UNDER = 0x73, TEXT_TOO_CLOSE = 0x28, TEXT_ABSORBED = 0x3A, TEXT_GAINED = 0x44, TEXT_NO_QUIVER = 0x48, TEXT_NO_ARROWS = 0x49,
        TEXT_POISONED = 0x59, TEXT_NOTHING = 0x5A, TEXT_MISSED = 0x5B, TEXT_HIT = 0x5C, TEXT_VIOLENT = 0x5D, TEXT_WAS_HIT = 0x7D,
        TEXT_WAS_MISSED = 0x7E, TEXT_BREAKS = 0x8A, TEXT_KILLED = 0x8B, TEXT_NO_ROOM = 0x96, TEXT_RESTED_ONE = 0x97, TEXT_RESTED = 0x3D,
        TEXT_LEVEL_GAINED = 0xA5, TEXT_CREATURE = 0xAA };
@@ -118,6 +118,7 @@ static int floor_for(const World *w, const Creature *c, int x, int y)
     if (!level_walkable(lv, r, k) || world_blocked(w, r, k)) return 0;
     if (lv->sq[r][k].flags & SQ_THING) return 0;
     int t = lv->tile[r][k];
+    if (t == 0x1D && lv->art[11] == KIND_HARMFUL) return 0;
     return (t != 0x25 && t != 0x26) || !tall_as_plate(w, c);
 }
 
@@ -418,7 +419,7 @@ static void drop_all(World *w, Creature *c)
     int row, col, i = c->items;
     creature_square(c, &row, &col);
     c->items = -1;
-    while (i >= 0) { int n = w->item[i].next; rules_put_item(w, c->level, row, col, i); i = n; }
+    while (i >= 0) { int n = w->item[i].next; rules_let_fall(w, c->level, row, col, i); i = n; }
 }
 
 void creature_vanish(World *w, Creature *c)
@@ -682,7 +683,7 @@ static void land(World *w, Missile *m)
         rules_free_item(w, m->item);
         if ((m->item = (int16_t)rules_new_item(w, BROKEN_GLASS)) < 0) return;
     }
-    rules_put_item(w, m->level, row, col, m->item);
+    rules_let_fall(w, m->level, row, col, m->item);
 }
 
 static void missile_flies(World *w, Missile *m)
@@ -884,6 +885,7 @@ int hero_attack(World *w, int hand, int button, int target)
         strike(w, slot, 0, target);
         return 1;
     }
+    if (world_wade(w) >= DEEP) { rules_text(w, button == 2 ? TEXT_NO_THROW : TEXT_ARMS_UNDER, NULL); return 0; } /* fists still work */
     const uint8_t *o = info(w, item);
     int both = o[OB_KIND] & 0x80, wait = 3 * ((button ? o[8] & 15 : o[8] >> 4) + 3);
     if (button == 2) {

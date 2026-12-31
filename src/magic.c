@@ -4,7 +4,7 @@
 #include <string.h>
 
 /* Messages in the player's TEXT file. */
-enum { TEXT_NO_POINTS = 0x29, TEXT_CLASS = 0x2A, TEXT_DOOR_RESISTS = 0x34, TEXT_LIGHT_SHIELD = 0x38, TEXT_FIRE_SHIELD = 0x37,
+enum { TEXT_NO_POINTS = 0x29, TEXT_HANDS_UNDER = 0x71, TEXT_CLASS = 0x2A, TEXT_DOOR_RESISTS = 0x34, TEXT_LIGHT_SHIELD = 0x38, TEXT_FIRE_SHIELD = 0x37,
        TEXT_FREEZE = 0x39, TEXT_SIGHT = 0x3B, TEXT_ALREADY = 0x21, TEXT_ATTRIBUTE = 0x22, TEXT_EXTENDED = 0x33, TEXT_HEALED = 0x3E,
        TEXT_RESTED = 0x3F, TEXT_NOT_POISONED = 0x40, TEXT_NOT_POISONED2 = 0x41, TEXT_POINTS_FULL = 0x42, TEXT_NOWHERE = 0x43,
        TEXT_GAINED = 0x44, TEXT_NONE_READY = 0x46, TEXT_ONE_READY = 0x47, TEXT_RAGE = 0x5E, TEXT_FASTER = 0x5F, TEXT_SLOWER = 0x60,
@@ -417,6 +417,7 @@ void magic_cast(World *w, int cls)
     Magic *m = &w->magic;
     int spell = cls * 10 + m->chosen[cls];
     if (m->casting) return;
+    if (world_wade(w) >= DEEP) { rules_text(w, TEXT_HANDS_UNDER, NULL); return; }
     if (!m->ready[spell]) { class_text(w, TEXT_NONE_READY, cls); return; }
     if (!possible(w, spell)) return;
     if (m->points < spell_cost(w, spell)) { rules_text(w, TEXT_NO_POINTS, NULL); return; }
@@ -522,6 +523,7 @@ static void beat(World *w)
 {
     Magic *m = &w->magic;
     monsters_beat(w);
+    world_floor_beat(w);
     gear_beat(w);
     /* The original gives a point back every fourth beat; Modern does every beat. */
     if (!w->small_pack || m->rest == 0) { if (m->points < m->points_max) m->points++; m->rest = 3; }

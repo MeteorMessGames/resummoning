@@ -100,7 +100,7 @@ Read from the code, not compared in DOSBox. CODE.2 1f74:1226 (allowed?), 0e8a (c
   The way back is conversation action 42, which `src/talk.c` already does.
 
 ## Powers of worn gear
-Read from the code, not compared in DOSBox. In the port (`src/gear.c`) except 207, which needs the harmful floors. CODE.2 1f74:1d06 puts on, 230e takes off (effect - 128).
+Read from the code, not compared in DOSBox. In the port (`src/gear.c`; 207 in `src/world.c`). CODE.2 1f74:1d06 puts on, 230e takes off (effect - 128).
 Any of the figure's eight slots counts, the hands too (1f74:43c3). Flags are in DS:6fd1.
 
 | Effect | Does |
@@ -123,10 +123,14 @@ CODE.2 0048:b8b5: when a creature with flag 0x800 (kind 84, all 22 on level 5) a
 effect 219. Coming back to life once does not help.
 
 ## Harmful floors
-Read from the code, not in the port. CODE.2 0048:4697 and 0c5c; the kind of level is header word 11.
-- Kind 2 (level 28): tiles 0x1B to 0x1E burn for 2d2 at each step and each beat, unless effect 207 or levitation.
-- Kind 1: tile 0x1D hurts for 1 at each step, 0x1E takes a spell point.
-- Levels with water: tile 0x1E hurts for 1 each beat. An open pit does 4d5 to whoever falls in.
+Read from the code, not compared in DOSBox. CODE.2 0048:4697 (each 8 units walked, for rows and columns apart) and 0c5c (each beat); the
+kind of level is header word 11. Levitation keeps the hero from all of it.
+- Kind 2 (level 28): tiles 0x1B to 0x1E burn for 2d2 at each step, and any square on each beat, unless effect 207. It is fire damage.
+- Kind 1: tile 0x1D hurts for 1 at each step and creatures keep off it (levels 8, 9, 21, 24); 0x1E takes a spell point (15, 21).
+- Sewage (floor picture 0x1B, levels 33 to 35): tiles 0x1B to 0x1E are 1 to 4 deep. The hero sinks by DS:0794 pixels and loses feet, legs, body
+  and head from sight (1f74:2d13). From 3 on no weapon, throw or spell works, only bare hands (TEXT 0x70 to 0x73). At 4 one step in four and
+  each beat hurt for 1. What falls in is lost, except on a plate; the hero may not drop things (0048:4b45, TEXT 0x72).
+- An open pit does 4d5 to whoever falls in. Stairs down (0x25) do too, unless the hero comes facing right, down and right, or down.
 
 ## Boulders and pillars
 CODE.2 0048:c5fe (rolling), c5a7 (start), c491 (the hero's push), aa1b (pillars), 45f8 (plates, portals, pits); pushing checked in DOSBox.

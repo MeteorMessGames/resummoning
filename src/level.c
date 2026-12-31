@@ -192,6 +192,16 @@ void level_shape(Level *lv, const WallRules *wr)
         }
 }
 
+int level_sewage(const Level *lv) { return lv->art[1] == 0x1B; } /* CODE.2 0048:1627 */
+
+/* Where every square burns there is no way round. */
+int level_harms(const Level *lv, int row, int col)
+{
+    if (row < 0 || col < 0 || row >= lv->h || col >= lv->w) return 0;
+    int t = lv->tile[row][col];
+    return (lv->art[11] == KIND_HARMFUL && (t == 0x1D || t == 0x1E)) || (level_sewage(lv) && t == 0x1E);
+}
+
 /* CODE.2 0048:4697, without monsters. An open pit (0x26) can be walked into.
  * Signs and ladders blocked a few pixels in the original; here you can walk past them. */
 int level_walkable(const Level *lv, int row, int col)

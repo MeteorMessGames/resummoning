@@ -36,6 +36,8 @@ typedef struct World {
     Story story;
     Rock rock[ROCKS_MAX];
     int rock_count;
+    int tx, ty, stride;          /* not saved: where the floor was last felt, and units walked since */
+    int warned;                  /* not saved: which floor the hero was told about */
     int bumped, heavy;           /* not saved: clock ticks until a push counts again; the hero is pushing a pillar */
     Talk talk;                   /* not saved */
     int turn;                    /* clock ticks saved up for the hero's next turn */
@@ -50,6 +52,10 @@ void world_close(World *w);
 Level *world_level(World *w);
 void world_go(World *w, int level, int row, int col);
 void world_enter(World *w, int row, int col);   /* the hero stepped onto a square */
+void world_walked(World *w);                    /* the hero walked to hx, hy: harmful floors */
+void world_floor_beat(World *w);                /* every six seconds */
+enum { DEEP = 3, OVER_HEAD };
+int world_wade(const World *w);                 /* how deep in sewage: 0 not at all; from DEEP the arms are under */
 enum { CLOCK_RATE = 182 };                      /* the original's clock: ticks in ten seconds */
 void world_tick(World *w);                      /* two clock ticks: gates slide */
 

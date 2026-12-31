@@ -8,6 +8,7 @@ uint32_t rules_roll(World *w);
 int rules_new_item(World *w, int type);
 void rules_free_item(World *w, int item);
 void rules_put_item(World *w, int level, int row, int col, int item);
+void rules_let_fall(World *w, int level, int row, int col, int item); /* the same, but sewage swallows it */
 int rules_hero_weight(const World *w);
 void rules_travel(World *w, int level, int row, int col); /* the hero, with their weight */
 void rules_land(World *w);            /* they stop levitating */

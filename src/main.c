@@ -382,6 +382,8 @@ static void find_taken(App *a)
     }
 }
 
+static int into_harm; /* the player points at a harmful floor */
+
 /* Places a route avoids unless the player points at them. */
 static int hazard(const Level *lv, int r, int c)
 {
@@ -389,6 +391,7 @@ static int hazard(const Level *lv, int r, int c)
     const uint8_t *gate = walls_of->story.gate;
     if (gate[1] == r && gate[2] == c && gate[1] && gate[0] == walls_of->no) return 1;
     if (walls_of->story.aloft) return 0;
+    if (!into_harm && level_harms(lv, r, c)) return 1;
     return (f & SQ_LINK) && (t == 0x26 || (t == 0x24 && (f & SQ_ACTIVE)));
 }
 
@@ -446,6 +449,7 @@ static void route_to(App *a, int row, int col)
     memset(queued, 0, sizeof queued);
     a->path_len = 0;
     find_taken(a);
+    into_harm = level_harms(lv, row, col);
     for (int d = -1; d < 8; d++) { /* start through this square's middle or straight to a neighbour's */
         int r = a->hero.row, c = a->hero.col, f;
         if (d >= 0) {
@@ -512,6 +516,7 @@ static int lean(App *a, double dr, double dc)
 {
     int r = (int)floor(a->row + dr * (BODY + 0.1) + 0.5), c = (int)floor(a->col + dc * (BODY + 0.1) + 0.5);
     if (r == a->hero.row && c == a->hero.col) return 0;
+    a->world.facing = a->hero.facing;
     return world_push(&a->world, r, c, (int)dr, (int)dc);
 }
 
@@ -759,7 +764,7 @@ static void step_hero(App *a, double pixels)
         pixels -= px * k;
     }
     if (!keys && !busy && close_in(a, pixels)) moved = 1;
-    if (moved) { a->idle = 0; h->step = (int)(a->walked / STEP_PIXELS) % 6; }
+    if (moved) { a->idle = 0; h->step = (int)(a->walked / STEP_PIXELS) % 6; world_walked(&a->world); }
 
     int row = (int)floor(a->row + 0.5), col = (int)floor(a->col + 0.5);
     if (row != h->row || col != h->col) {
@@ -2098,6 +2103,7 @@ static void dress(App *a)
     a->hero.held[0] = look(w, SLOT_RIGHT, 0);
     a->hero.held[1] = look(w, SLOT_LEFT, 0);
     a->hero.lift = s->aloft ? 4 : 0;
+    a->hero.wade = world_wade(&a->world);
     a->hero.unseen = hero_unseen(w);
 }
 

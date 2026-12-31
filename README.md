@@ -9,7 +9,7 @@ game (v1.2); the port reads its files directly.
 Status: early. You can explore the dungeon: archways, ladders, pits, gates, levers, pressure
 plates, key slots, signs, items, containers, boulders and worn gear work. Magic works, monsters fight and
 can be fought, people talk, and the game saves. A new game starts by making a hero. There is no sound,
-intro or ending yet, and lava and other harmful floors do nothing.
+intro or ending yet.
 
 ## Controls
 - Move: WASD (Modern), arrow keys or numpad, or click (or hold) on the floor. How fast you go depends on your

@@ -4,7 +4,7 @@
 #include <string.h>
 
 /* Messages in the player's TEXT file. */
-enum { TEXT_LEVER_STUCK = 0x86, TEXT_FITS_NOTHING = 0x87, TEXT_DOES_NOT_FIT = 0x8F, TEXT_TWO_HANDS = 0x85 };
+enum { TEXT_LEVER_STUCK = 0x86, TEXT_FITS_NOTHING = 0x87, TEXT_DOES_NOT_FIT = 0x8F, TEXT_TWO_HANDS = 0x85, TEXT_WOULD_LOSE = 0x72 };
 
 static int script_depth;
 static void run_script(World *w, int n);
@@ -141,6 +141,7 @@ void rules_weigh(World *w, int level, int row, int col, int by)
     if (w->no == level) w->no = here;
 }
 
+static void tread(World *w, int row, int col);
 static void weigh(World *w, int row, int col, int by) { rules_weigh(w, w->no, row, col, by); }
 
 int world_open(World *w, Game *g)
@@ -192,7 +193,7 @@ int rules_hero_weight(const World *w) { return w->story.aloft ? 0 : HERO_WEIGHT;
 static void leave(World *w) { weigh(w, w->row, w->col, -rules_hero_weight(w)); }
 
 /* The hero stands in the middle of their square. */
-static void centre(World *w) { w->hx = w->row * 32 + 8; w->hy = w->col * 32 - 8; }
+static void centre(World *w) { w->hx = w->tx = w->row * 32 + 8; w->hy = w->ty = w->col * 32 - 8; w->stride = 0; }
 
 void world_go(World *w, int level, int row, int col)
 {
@@ -214,6 +215,7 @@ void rules_travel(World *w, int level, int row, int col)
     leave(w);
     world_go(w, level, row, col);
     weigh(w, w->row, w->col, rules_hero_weight(w));
+    tread(w, w->row, w->col);
 }
 
 static void follow_link(World *w, const Square *s)
@@ -232,12 +234,12 @@ static void portal_step(Level *lv, const Square *s, int *row, int *col)
     *col += (int8_t)b[3 + k];
 }
 
+static int inside(const Level *lv, int row, int col) { return row >= 0 && col >= 0 && row < lv->h && col < lv->w; }
+
 static int open_portal(const Level *lv, int row, int col)
 {
     return lv->tile[row][col] == 0x24 && (lv->sq[row][col].flags & (SQ_LINK | SQ_ACTIVE)) == (SQ_LINK | SQ_ACTIVE);
 }
-
-static int inside(const Level *lv, int row, int col) { return row >= 0 && col >= 0 && row < lv->h && col < lv->w; }
 
 int rules_portal_turn(World *w, int row, int col) { return world_level(w)->links[world_level(w)->sq[row][col].value].b[0] >> 4 & 7; }
 
@@ -253,6 +255,81 @@ int rules_portal(World *w, int *row, int *col)
     return 1;
 }
 
+/* ---- Harmful floors ---- */
+
+static int dice(World *w, int count, int sides)
+{
+    int sum = 0;
+    for (int i = 0; i < count; i++) sum += 1 + (int)(rules_roll(w) % (uint32_t)sides);
+    return sum;
+}
+
+static int plain_floor(int t) { return t >= 0x1B && t <= 0x1E; }
+
+int world_wade(const World *w)
+{
+    const Level *lv = w->levels[w->no];
+    if (w->story.aloft || !level_sewage(lv) || !inside(lv, w->row, w->col)) return 0;
+    int t = lv->tile[w->row][w->col];
+    return plain_floor(t) ? t - 0x1A : 0;
+}
+
+/* Modern says once what a floor does. */
+static void warn(World *w, int floor, const char *s)
+{
+    int id = w->no * 8 + floor;
+    if (w->small_pack || w->warned == id) return;
+    w->warned = id;
+    rules_say(w, s);
+}
+
+static void burn(World *w)
+{
+    if (gear_worn(w, GEAR_FIREPROOF)) return;
+    warn(w, 0, "The floor burns.");
+    hero_hurt(w, dice(w, 2, 2), 0, HIT_FIRE);
+}
+
+/* CODE.2 0048:4697: one step of 8 units along a row or a column. */
+static void tread(World *w, int row, int col)
+{
+    const Level *lv = world_level(w);
+    if (w->story.aloft || w->fight.dead || !inside(lv, row, col)) return;
+    int t = lv->tile[row][col], kind = lv->art[11];
+    if (!plain_floor(t)) return;
+    if (kind == KIND_BURNING) burn(w);
+    else if (kind == KIND_HARMFUL && t == 0x1D) { warn(w, 1, "This floor hurts."); hero_hurt(w, 1, 0, HIT_WEAPON); }
+    else if (kind == KIND_HARMFUL && t == 0x1E) { warn(w, 2, "This floor drains spell points."); if (w->magic.points > 0) w->magic.points--; }
+    else if (level_sewage(lv) && t == 0x1E) {
+        warn(w, 3, "The sewage is over your head.");
+        if (rules_roll(w) % 4 == 0) hero_hurt(w, 1, 0, HIT_WEAPON);
+    }
+}
+
+void world_walked(World *w)
+{
+    w->stride += abs(w->hx - w->tx) + abs(w->hy - w->ty);
+    w->tx = w->hx;
+    w->ty = w->hy;
+    if (w->stride > 64) w->stride = 0; /* put somewhere else, not walked */
+    for (; w->stride >= 8; w->stride -= 8) tread(w, (w->hx + 8) >> 5, (w->hy + 24) >> 5);
+}
+
+/* CODE.2 0048:0c5c */
+void world_floor_beat(World *w)
+{
+    if (world_wade(w) == OVER_HEAD) hero_hurt(w, 1, 0, HIT_WEAPON);
+    const Level *lv = world_level(w);
+    if (lv->art[11] == KIND_BURNING && !w->story.aloft) burn(w); /* whatever the square */
+}
+
+/* CODE.2 0048:4529: down a pit, or down stairs from the wrong side. */
+static void fall(World *w, const Square *s)
+{
+    hero_hurt(w, dice(w, 4, 5), 0, HIT_WEAPON);
+    follow_link(w, s);
+}
+
 /* Things that happen to a hero standing on (row, col). */
 static void arrive(World *w)
 {
@@ -260,7 +337,7 @@ static void arrive(World *w)
         Level *lv = world_level(w);
         const Square *s = &lv->sq[w->row][w->col];
         int t = lv->tile[w->row][w->col];
-        if ((t == 0x25 || t == 0x26) && (s->flags & SQ_LINK)) { follow_link(w, s); continue; }
+        if ((t == 0x25 || t == 0x26) && (s->flags & SQ_LINK)) { fall(w, s); continue; }
         if (!open_portal(lv, w->row, w->col)) return;
         int r = w->row, c = w->col;
         portal_step(lv, s, &r, &c);
@@ -272,6 +349,7 @@ static void arrive(World *w)
         w->moved = w->moved == 2 ? 2 : 1;
         w->dirty = 1;
         weigh(w, r, c, HERO_WEIGHT);
+        tread(w, r, c);
     }
 }
 
@@ -319,6 +397,15 @@ void rules_put_item(World *w, int level, int row, int col, int item)
     }
     append(w, &w->levels[level]->sq[row][col].items, item);
     if (level == w->no) weigh(w, row, col, item_weight(w, item));
+}
+
+/* CODE.2 0048:4b45. Plates stand clear of the sewage. */
+static int swallows(const World *w, int level, int row, int col) { return level_sewage(w->levels[level]) && w->levels[level]->tile[row][col] != 0x1F; }
+
+void rules_let_fall(World *w, int level, int row, int col, int item)
+{
+    if (swallows(w, level, row, col)) rules_free_item(w, item);
+    else rules_put_item(w, level, row, col, item);
 }
 
 static void spill(World *w, int row, int col)
@@ -391,7 +478,7 @@ static void run_script(World *w, int n)
         case 5: case 6: case 7: rocks_script(w, p[0], row, col, p[3]); break;
         case 9: magic_trap(w, p[3], row, col, p[4]); break;
         case 10: if (s->flags & SQ_PLATE) l->plates[s->value].want = p[3]; break;
-        case 11: { int it = rules_new_item(w, p[3]); if (it >= 0) rules_put_item(w, w->no, row, col, it); break; }
+        case 11: { int it = rules_new_item(w, p[3]); if (it >= 0) rules_let_fall(w, w->no, row, col, it); break; }
         default: break; /* 8 shoots an item; no level uses it */
         }
     }
@@ -440,7 +527,9 @@ int world_push(World *w, int row, int col, int dr, int dc)
     int t = lv->tile[row][col];
     if (!(s->flags & SQ_LINK)) return 0;
     int axis = t < 0x11 ? arch_axis(t) : 0;
-    if ((axis == 1 && dr) || (axis == 2 && dc) || (t == 0x25 && !w->story.aloft) || (s->flags & SQ_THING)) { follow_link(w, s); return 1; }
+    if ((axis == 1 && dr) || (axis == 2 && dc) || (s->flags & SQ_THING)) { follow_link(w, s); return 1; }
+    /* CODE.2 0048:4697: the stairs go down for a hero facing right, down and right, or down; else it is a fall. */
+    if (t == 0x25 && !w->story.aloft) { if (w->facing >= 1 && w->facing <= 3) follow_link(w, s); else fall(w, s); return 1; }
     return 0;
 }
 
@@ -592,6 +681,7 @@ int world_drop(World *w, int slot, int row, int col)
     if (slot < 0 || slot >= PACK_MAX || w->pack[slot] < 0 || !inside(lv, row, col)) return 0;
     int t = lv->tile[row][col];
     if (t < 0x17 || t > 0x28) return 0;
+    if (swallows(w, w->no, row, col)) { rules_text(w, TEXT_WOULD_LOSE, NULL); return 0; }
     int item = w->pack[slot];
     w->pack[slot] = -1;
     rules_put_item(w, w->no, row, col, item);

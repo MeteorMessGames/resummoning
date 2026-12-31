@@ -21,6 +21,7 @@ typedef struct { uint8_t want, script[2]; int load; } Plate;
 typedef struct { uint8_t b[5]; } Link;
 /* state bits 0-2: 0 shut to 4 open; 8 opening; 0x10 moving; 0x40 runs along columns. */
 typedef struct { uint8_t row, col, state; } Gate;
+enum { KIND_HARMFUL = 1, KIND_BURNING }; /* header word 11: what the floor tiles 0x1B to 0x1E do */
 enum { THING_SIGN = 1, THING_LADDER };
 typedef struct { uint8_t row, col, kind, value; } Thing;
 typedef struct { uint8_t row, col, count; const uint8_t *type; } StartItems;
@@ -55,6 +56,8 @@ void level_light(Level *lv, int row, int col);
 /* Reshapes walls that border unseen squares. Call after level_light(). */
 void level_shape(Level *lv, const WallRules *wr);
 int level_walkable(const Level *lv, int row, int col);
+int level_sewage(const Level *lv);          /* the whole floor is sewage, 0x1B the shallowest */
+int level_harms(const Level *lv, int row, int col); /* a square worth walking round */
 /* Boulders and pillars, which only the start of a level needs. Returns how many. */
 typedef struct { uint8_t row, col, pillar, state, dir; } RockStart;
 int level_rocks(const Archive *levels, uint32_t index, RockStart *out, int max);

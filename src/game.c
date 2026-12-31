@@ -223,14 +223,17 @@ static void draw_haired(Screen *s, Game *g, int part, int frame, int x, int y, c
 static void draw_hero(Screen *s, Game *g, const Hero *h, int x, int y)
 {
     int d = (h->facing + 1) & 7, f = h->step * 8 + d, legs = h->step < 6 ? f : d;
-    y -= h->lift;
+    static const uint8_t sink[5] = { 0, 0, 3, 15, 32 }; /* CODE.2 DS:0794 */
+    int deep = h->wade;
+    y += sink[deep] - h->lift;
+    if (h->unseen && deep) return;
     if (h->unseen) { draw_image(s, g, g->art_hero + 1, legs, x, y + 18); return; } /* CODE.2 1f74:2d13: only the feet */
-    for (int i = 0; i < 2; i++) draw_held(s, g, h, i, f, 0, x, y);
-    draw_image(s, g, g->art_hero, legs, x, y + 13);
-    draw_image(s, g, g->art_hero + 1, legs, x, y + 18);
-    draw_haired(s, g, h->body, g->body[h->step] + d, x, y + 5, h->hair);
-    draw_haired(s, g, h->helm, d, x + 8, y, h->hair);
-    for (int i = 0; i < 2; i++) draw_held(s, g, h, i, f, 1, x, y);
+    for (int i = 0; i < 2 && deep < 3; i++) draw_held(s, g, h, i, f, 0, x, y);
+    if (deep < 2) draw_image(s, g, g->art_hero, legs, x, y + 13);
+    if (!deep) draw_image(s, g, g->art_hero + 1, legs, x, y + 18);
+    if (deep < 3) draw_haired(s, g, h->body, g->body[h->step] + d, x, y + 5, h->hair);
+    if (deep < 4) draw_haired(s, g, h->helm, d, x + 8, y, h->hair);
+    for (int i = 0; i < 2 && deep < 3; i++) draw_held(s, g, h, i, f, 1, x, y);
 }
 
 /* CODE.2 0048:2aa7: a gate is two pictures that slide apart. */

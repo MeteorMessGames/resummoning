@@ -465,6 +465,90 @@ static void test_rocks(Game *g, const char *path)
 static void put_on(int slot, int type) { w.pack[slot] = (int16_t)(type < 0 ? -1 : rules_new_item(&w, type)); gear_changed(&w); }
 
 /* The Gateway spell, gazes, and what worn gear does. */
+/* Walks n steps of 8 units along the columns inside one square's worth of the same floor. */
+static int walked(int n)
+{
+    int was = w.magic.health;
+    for (int i = 0; i < n; i++) { w.hy += i & 1 ? -8 : 8; world_walked(&w); }
+    return was - w.magic.health;
+}
+
+static void fresh(int level, int row, int col)
+{
+    world_go(&w, level, row, col);
+    w.magic.health = w.magic.health_max = 2000;
+    w.magic.points = w.magic.points_max = 200;
+    w.fight.dead = 0;
+    w.say[0] = 0;
+}
+
+static void test_floors(Game *g)
+{
+    CHECK(world_open(&w, g) == 0);
+    for (int i = 0; i < PACK_MAX; i++) w.pack[i] = -1;
+
+    /* Burning: 2d2 a step whatever the armour would leave, nothing with the boots, one with the shield. */
+    fresh(28, 17, 41);
+    int lost = walked(100);
+    CHECK(lost >= 200 && lost <= 400 && strstr(w.say, "burns"));
+    w.magic.timer[T_FIRE_SHIELD] = 1;
+    CHECK(walked(10) == 10);
+    w.magic.timer[T_FIRE_SHIELD] = 0;
+    int boots = 0;
+    for (int i = 1; i < g->object_count && !boots; i++) if (object_info(g, i)[12] == GEAR_FIREPROOF) boots = i;
+    put_on(SLOT_FEET, boots);
+    CHECK(boots && walked(50) == 0);
+    world_floor_beat(&w);
+    CHECK(w.magic.health == w.magic.health_max - lost - 10);
+    w.pack[SLOT_FEET] = -1;
+    w.story.aloft = 1;
+    CHECK(walked(50) == 0);
+    w.story.aloft = 0;
+
+    /* A floor that hurts and one that drains; creatures keep off the first. */
+    fresh(8, 25, 53);
+    CHECK(walked(10) == 10 && w.magic.points == 200);
+    fresh(15, 41, 11);
+    CHECK(walked(10) == 0 && w.magic.points == 190);
+    w.magic.points = 0;
+    walked(4);
+    CHECK(w.magic.points == 0);
+    fresh(1, 30, 1);
+    CHECK(walked(20) == 0 && !world_wade(&w));
+
+    /* Sewage: too deep for arms, over the head, and it keeps what falls in. */
+    fresh(33, 12, 25);
+    CHECK(world_wade(&w) == DEEP && walked(20) == 0);
+    put_on(SLOT_RIGHT, 97);
+    CHECK(!hero_attack(&w, 0, 0, -1) && strstr(w.say, "sewage") && !hero_attack(&w, 0, 2, -1) && w.pack[SLOT_RIGHT] >= 0);
+    CHECK(!world_drop(&w, SLOT_RIGHT, 12, 25) && w.pack[SLOT_RIGHT] >= 0);
+    w.magic.ready[0] = 1;
+    magic_cast(&w, 0);
+    CHECK(!w.magic.casting && w.magic.ready[0] == 1);
+    int item = rules_new_item(&w, 97);
+    rules_let_fall(&w, 33, 12, 25, item);
+    CHECK(!w.item[item].used && w.levels[33]->sq[12][25].items < 0);
+    fresh(33, 12, 5);
+    CHECK(world_wade(&w) == OVER_HEAD);
+    lost = walked(400);
+    CHECK(lost > 60 && lost < 140);
+    world_floor_beat(&w);
+    CHECK(w.magic.health == 2000 - lost - 1);
+
+    /* An open pit: 4d5. Stairs: only from the wrong side. */
+    fresh(3, 9, 29);
+    world_enter(&w, 9, 30);
+    lost = 2000 - w.magic.health;
+    CHECK(w.no != 3 && lost >= 4 && lost <= 20);
+    fresh(3, 19, 3);
+    w.facing = 2;
+    CHECK(world_push(&w, 19, 4, 0, 1) && w.no != 3 && w.magic.health == 2000);
+    fresh(3, 19, 5);
+    w.facing = 6;
+    CHECK(world_push(&w, 19, 4, 0, -1) && w.no != 3 && w.magic.health < 2000);
+    world_close(&w);
+}
+
 static void test_gear(Game *g, const char *path)
 {
     CHECK(world_open(&w, g) == 0);
@@ -898,7 +982,7 @@ int main(int argc, char **argv)
     game_close(&g);
     }
     if (part != 1 && !game_open(&g, argv[1])) {
-        if (part != 3) { test_talk(&g); test_magic(&g); test_speed(&g); test_rocks(&g, path); test_gear(&g, path); test_create(&g, path); }
+        if (part != 3) { test_talk(&g); test_magic(&g); test_speed(&g); test_rocks(&g, path); test_gear(&g, path); test_floors(&g); test_create(&g, path); }
         if (part != 2) test_fight(&g);
         game_close(&g);
     }

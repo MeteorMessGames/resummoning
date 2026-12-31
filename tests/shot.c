@@ -15,7 +15,7 @@ int main(int argc, char **argv)
     s.px = malloc((size_t)s.w * s.h);
     level_light(&lv, row, col);
     level_shape(&lv, &g.walls);
-    Hero h = { row, col, 0, 0, 4, 0, BARE_BODY, BARE_HEAD, { 0, 0 }, NULL, 0, 0 };
+    Hero h = { row, col, 0, 0, 4, 0, BARE_BODY, BARE_HEAD, { 0, 0 }, NULL, 0, 0, 0 };
     draw_level(&s, &g, &lv, &h, NULL, 0, square_x(row, col) - s.w / 2 + 16, square_y(row, col) - s.h / 2 + 16, NULL, NULL);
     FILE *f = fopen(argv[2], "wb");
     if (!f) return 1;
