@@ -8,9 +8,11 @@ game (v1.2); the port reads its files directly.
 
 Status: early. You can explore the dungeon: archways, ladders, pits, gates,
 levers, pressure plates, key slots, signs, items, containers and worn gear work,
-and the game saves. There are no monsters, characters, combat, magic or sound
-yet, so Kano doors stay shut. The attributes shown are placeholders.
-Things that monsters should carry lie on the floor for now.
+magic works, and the game saves. There are no monsters, characters, combat or sound
+yet. Until there is character creation you are a beginning sorcerer. Things that
+monsters should carry, and the Kano Parchment that Otto gives, lie on the floor for now.
+Spells that need monsters do nothing yet; Gateway, Mending, Shape Change, Restore and
+Cure Poison are refused and cost nothing.
 
 ## Controls
 - Move: WASD, arrow keys or numpad, or click (or hold) on the floor. Hold Shift to run.
@@ -20,12 +22,18 @@ Things that monsters should carry lie on the floor for now.
 - Items: drag them, or click to pick up and click to put down. Drop them on the
   figure to wear them, or outside the panel to leave them. Right-click wears, takes
   off, or empties a container. T takes what you stand on. The wheel shows more shelves.
+- Spells: look at a parchment in your pack to learn its hand signs. F10 opens the
+  memorising screen: make the signs (A to L, or click) and press Enter. In Modern you can
+  just click a spell you know. F1 to F4 or a blue gem casts; Alt+F1 to F4 or right-click
+  picks another spell. Click the green gem for your magic skills.
+- Runes, potions and food: right-click to use (Modern), or hold one and click its gold gem.
 - Save: F5. Load: F9. The game also saves when you change level or quit.
 - Zoom: mouse wheel. Map: Tab or M. Full screen: F11 or Alt+Enter. Menu: Esc, O or the disk
 
 The menu switches between **Modern** and **Classic**. Classic moves in the
 original's 8-pixel steps with its camera, shows as much of the dungeon as the original did, and
-has no running, zoom, map or labels.
+has no running, zoom, map or labels. Its spell points
+come back at the original's pace, a quarter of Modern's.
 
 Saves and settings are kept in your user folder (`%APPDATA%\Resummoning` on
 Windows, `~/.local/share/Resummoning` on Linux). Your game folder is never changed.

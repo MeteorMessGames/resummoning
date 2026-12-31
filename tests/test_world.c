@@ -1,5 +1,5 @@
 /* Usage: test_world <game folder>. Plays the rules without a window. */
-#include "../src/world.h"
+#include "../src/rules.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,6 +56,120 @@ static int solve(void)
         }
     }
     return best;
+}
+
+static uint32_t mix(uint32_t h, const uint8_t *b, size_t n) { for (; n; n--) h = (h ^ *b++) * 16777619u; return h; }
+
+/* Rewrites a save the way an earlier version wrote it: no spells, and the old name. */
+static int old_save(const char *path, int levels, const char *version)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    fseek(f, 0, SEEK_END);
+    size_t n = (size_t)ftell(f), tail = levels * sizeof(Level), keep = sizeof((World *)0)->item + sizeof((World *)0)->pack;
+    size_t head = n - tail - keep - sizeof(Magic);
+    uint8_t *b = malloc(n);
+    rewind(f);
+    size_t got = b ? fread(b, 1, n, f) : 0;
+    fclose(f);
+    if (got != n) { free(b); return -1; }
+    uint32_t sum = mix(mix(2166136261u, b + head, keep), b + n - tail, tail);
+    memcpy(b, version, 8);
+    memcpy(b + head - 4, &sum, 4);
+    f = fopen(path, "wb");
+    int ok = f && fwrite(b, 1, head + keep, f) == head + keep && fwrite(b + n - tail, 1, tail, f) == tail;
+    if (f) fclose(f);
+    free(b);
+    return ok ? 0 : -1;
+}
+
+static void ticks(World *w, int n) { while (n--) world_tick(w); }
+
+/* Learns Kano the way a player does, then tries every door in the game. */
+static void test_magic(Game *g)
+{
+    static World w;
+    CHECK(world_open(&w, g) == 0);
+    magic_starting_gear(&w);
+    CHECK(w.magic.known[10] && !w.magic.known[SPELL_KANO] && w.pack[SLOT_RIGHT] >= 0);
+    world_go(&w, 1, 22, 26);
+    CHECK(level_walkable(w.levels[1], 22, 26));
+    int slot = world_take(&w, 22, 26, -1);
+    CHECK(slot >= 0 && item_page(&w, w.pack[slot]) == 6);
+    magic_read(&w, w.pack[slot]);
+    CHECK(w.magic.known[SPELL_KANO] && w.magic.hands[1] && w.magic.hands[3]);
+    char name[40];
+    spell_name(&w, SPELL_KANO, name, sizeof name);
+    CHECK(!strcmp(name, "Kano"));
+    const uint8_t kano[2] = { 3, 1 }, wrong[2] = { 1, 3 };
+    int points = w.magic.points;
+    CHECK(!magic_memorise(&w, wrong, 2) && w.magic.points == points - 2);
+    CHECK(magic_memorise(&w, kano, 2) && w.magic.ready[SPELL_KANO] == 1 && w.magic.points == points - 2);
+    for (int i = 0; i < 6; i++) magic_memorise(&w, kano, 2);
+    CHECK(magic_held(&w, SORCERY) == magic_room(&w, SORCERY));
+
+    world_go(&w, 1, 39, 14);
+    w.facing = 0;
+    Level *l = w.levels[1];
+    int held = w.magic.ready[SPELL_KANO];
+    points = w.magic.points;
+    CHECK(!level_walkable(l, 36, 14));
+    magic_cast(&w, SORCERY);
+    CHECK(w.magic.points == points - 5 && w.magic.ready[SPELL_KANO] == held - 1);
+    ticks(&w, 60);
+    CHECK(level_walkable(l, 36, 14) && !w.magic.casting && !w.magic.bolt[0].live && w.magic.practice[SORCERY] >= 6);
+
+    int opened = 0, kept = 0;
+    for (int n = 0; n < w.count; n++)
+        for (int i = 0; i < w.levels[n]->gate_count; i++) {
+            Gate *q = &w.levels[n]->gates[i];
+            int was = q->state;
+            if (was & 7 || was & 0x10) continue;
+            for (int d = 0; d < 8; d += 2) {
+                const int8_t *v = g->walls.dir[d];
+                if (!level_walkable(w.levels[n], q->row - v[0], q->col - v[1])) continue;
+                world_go(&w, n, q->row - v[0], q->col - v[1]);
+                w.facing = d;
+                int kr = rules_new_item(&w, 63);
+                CHECK(kr >= 0 && w.pack[47] < 0);
+                w.pack[47] = (int16_t)kr;
+                CHECK(magic_use(&w, 47) == 1 && w.pack[47] < 0);
+                for (int t = 0; t < 12; t++) magic_tick(&w); /* the bolt only: scripts and gates stay put */
+                int opens = (q->state & 0x18) == 0x18;
+                CHECK(opens == !!(was & 0x20));
+                if (opens) opened++; else kept++;
+                break;
+            }
+        }
+    printf("Kano opened %d doors, %d resisted\n", opened, kept);
+    CHECK(opened > 250);
+
+    /* A magic wall holds a plate down and then goes away. Teleport needs a Gebo floor. */
+    world_go(&w, 1, 34, 7);
+    w.magic.points = w.magic.points_max;
+    memset(w.magic.ready, 0, sizeof w.magic.ready);
+    w.magic.ready[12] = 1;
+    w.magic.chosen[SORCERY] = 2;
+    w.facing = 2;
+    int row = w.row + g->walls.dir[2][0], col = w.col + g->walls.dir[2][1];
+    int room = w.levels[1]->tile[row][col] >= 0x17 && w.levels[1]->tile[row][col] <= 0x23;
+    magic_cast(&w, SORCERY);
+    ticks(&w, 20);
+    CHECK(world_blocked(&w, row, col) == room);
+    ticks(&w, 55 * 40);
+    CHECK(!world_blocked(&w, row, col) && w.magic.points == w.magic.points_max);
+
+    /* Liquify: an empty flask alone makes Jera, with a ruby Algit. */
+    w.magic.ready[30] = 2;
+    w.magic.chosen[HEALING] = 0;
+    for (int ruby = 0; ruby < 2; ruby++) {
+        w.pack[SLOT_RIGHT] = (int16_t)rules_new_item(&w, 7);
+        w.pack[SLOT_LEFT] = (int16_t)(ruby ? rules_new_item(&w, 173) : -1);
+        magic_cast(&w, HEALING);
+        ticks(&w, 30);
+        CHECK(w.item[w.pack[SLOT_RIGHT]].type == (ruby ? 131 : 129) && w.pack[SLOT_LEFT] < 0);
+    }
+    world_close(&w);
 }
 
 int main(int argc, char **argv)
@@ -183,12 +297,15 @@ int main(int argc, char **argv)
     CHECK(!memcmp(before.tile, w.levels[1]->tile, sizeof before.tile) && !memcmp(before.sq, w.levels[1]->sq, sizeof before.sq));
     int n0 = 0, n1 = 0;
     for (int i = 0; i < PACK_MAX; i++) n0 += w.pack[i] >= 0;
-    FILE *o = fopen(path, "r+b");
-    CHECK(o && fwrite("RESUM01", 1, 8, o) == 8);
-    if (o) fclose(o);
+    int worn = w.pack[SLOT_BODY];
+    CHECK(old_save(path, w.count, "RESUM02") == 0 && world_load(&w, path) == 0 && w.pack[SLOT_BODY] == worn);
+    CHECK(w.magic.points_max == 50 && world_load(&w, path) == 0);
+    n0 = 0;
+    for (int i = 0; i < PACK_MAX; i++) n0 += w.pack[i] >= 0;
+    CHECK(world_save(&w, path) == 0 && old_save(path, w.count, "RESUM01") == 0);
     CHECK(world_load(&w, path) == 0);
     for (int i = 0; i < PACK_MAX; i++) { n1 += w.pack[i] >= 0; CHECK(w.pack[i] < 0 || i < SLOT_HEAD || i >= SLOT_MORE); }
-    CHECK(n0 == n1);
+    CHECK(n0 + !w.magic.known[SPELL_KANO] == n1); /* and Otto's parchment */
     world_use(&w, 29, 1);
     FILE *f = fopen(path, "r+b");
     CHECK(f && !fseek(f, 5000, SEEK_SET) && fputc(77, f) == 77);
@@ -197,6 +314,7 @@ int main(int argc, char **argv)
     remove(path);
     world_close(&w);
     game_close(&g);
+    if (!game_open(&g, argv[1])) { test_magic(&g); game_close(&g); }
     printf("%s\n", bad ? "FAILED" : "all rules ok");
     return bad != 0;
 }

@@ -55,7 +55,7 @@ An item that follows a container goes inside it if it fits, else it is lost.
 | 1 | wall decoration | picture set and frame as decimal digits |
 | 2 | rune | not used |
 | 3 | portal (tile 0x24) | flags (0x80 active, 4 second target), row step x2, column step x2 |
-| 4 | gate | state: bits 0-2 position (4 open), 8 opening, 0x10 moving, 0x40 along columns |
+| 4 | gate | state: bits 0-2 position (4 open), 8 opening, 0x10 moving, 0x20 Kano opens it, 0x40 along columns |
 | 6 | boulder | picture, state |
 | 7 | mechanism | kind, inactive, wanted item or weight, script on, script off |
 | 8 | way to another level | look (0 ladder up, 1 ladder down, 2 closed pit, 3 pit, 4 archway), level, row, column |
@@ -74,17 +74,21 @@ item; 9 cast; 10 set a mechanism's wanted value; 11 create item a. Script 255 is
 ## OBJECTS
 `u16 count`, `u16 first name in TEXT`, then 15 bytes each: 0 size (low 4 bits),
 1 name, 2 weight in half kilograms, 4-5 attack pictures, 6-7 damage, 3 container (low 4 bits + 1 slots, high 4 bits largest size),
-9 uses, 10 icon, 13 kind (0x40 weapon, 0x80 two-handed; low 6 bits: 0 head, 1 body,
-2 feet, 3 gloves, 4 quiver, 5 neck, 7 arrow). Pictures are the INIT
+9 uses, 10 icon, 12 effect when used, 13 kind (0x40 weapon, 0x80 two-handed; low 6 bits: 0 head, 1 body,
+2 feet, 3 gloves, 4 quiver, 5 neck, 7 arrow), 14 parchment page. Pictures are the INIT
 bases in words 3 (pack) and 5 (floor) plus the icon number.
 
 ## INIT (3210 bytes)
 Starts with `u16` art bases (word 3 pack icons, 4 worn gear, 5 floor items, 6 portraits,
-9 hero, 11 tiles, 12 NPC, 13 decorations). At 0x1D: y, x on the figure for each worn picture.
+8 parchment pages, 9 hero, 11 tiles, 12 NPC, 13 decorations). At 0x1D: y, x on the figure for each worn picture.
 At 0x1EF: 254 shades for the marbled gems.
+Spells are numbered class * 10 + n (wizardry, sorcery, enchantry, healing). At 0xA4F: 40 costs.
+At 0xA77: 40 x 3 dice (count, sides, sides per skill). At 0xAEF: 40 x 9 letters, the hand signs.
 The last 51 bytes: 16 direction steps, 11 unknown, 20 wall edge flags, then
 start level, row, column, and one unused byte.
 
 ## Tables inside CODE.2
 DS:0 is at file offset 0x25660. Wall reshaping: DS:0578 (3x15), DS:05A5 (18x10),
 DS:0659 (13).
+DS:082E spell on each parchment page. DS:0758 Liquify pairs (item, potion).
+DS:0ACE 12 x u16: hand signs that need a pause before the next.

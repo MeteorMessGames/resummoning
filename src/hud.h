@@ -9,6 +9,7 @@ typedef struct {
     Image font;
     uint8_t width[128];
     uint8_t px[PANEL_W * PANEL_H];
+    int skills;                 /* the green gem shows spell skills */
 } Hud;
 
 int hud_open(Hud *h, const Game *g);
@@ -17,7 +18,17 @@ void hud_close(Hud *h);
 void hud_draw(Hud *h, World *w, int over, int held, const char *message);
 int hud_text_width(const Hud *h, const char *s);
 
-enum { HUD_NONE = -1, HUD_DOLL = 100, HUD_DISK, HUD_FACE, HUD_ATTACK, HUD_SPELL, HUD_BAR };
+enum { HUD_NONE = -1, HUD_DOLL = 100, HUD_DISK, HUD_FACE, HUD_ATTACK, HUD_BAR, HUD_STATS, HUD_SPELL = 110 /* + class */ };
+/* The screen for memorising spells, 320 x 128. Fills in which pixels are solid.
+ * list: also show the spells the hero knows (Modern). */
+enum { MEMO_W = 320, MEMO_H = 128 };
+void hud_memorise(Hud *h, World *w, const uint8_t *signs, int n, int list, uint8_t *px, uint8_t *solid);
+enum { MEMO_NONE = -1, MEMO_CLOSE = 100, MEMO_BACK, MEMO_DONE, MEMO_SPELL = 200 /* + spell */ };
+/* What is there: a hand sign, or a value above. */
+int hud_memo_hit(const World *w, int list, int x, int y);
+/* The hand sign shown in place k, or -1. */
+int hud_memo_sign(const World *w, int k);
+
 /* What is at panel pixel (x, y): a pack slot, or a value above. */
 int hud_hit(Hud *h, World *w, int x, int y);
 /* The slot an item goes to when put on the figure at x. */

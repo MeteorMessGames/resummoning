@@ -1,4 +1,4 @@
-#include "world.h"
+#include "rules.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,7 +8,6 @@ enum { TEXT_LEVER_STUCK = 0x86, TEXT_FITS_NOTHING = 0x87, TEXT_DOES_NOT_FIT = 0x
 
 static int script_depth;
 static void run_script(World *w, int n);
-static void put_item(World *w, int level, int row, int col, int item);
 
 const uint8_t *object_info(const Game *g, int type)
 {
@@ -17,18 +16,19 @@ const uint8_t *object_info(const Game *g, int type)
 
 static const uint8_t *info(const World *w, int item) { return object_info(w->game, w->item[item].type); }
 
-static void say(World *w, const char *s) { snprintf(w->say, sizeof w->say, "%s", s); }
+void rules_say(World *w, const char *s) { snprintf(w->say, sizeof w->say, "%s", s); }
 
-/* A TEXT message with at most one %s, filled in with a name. */
-static void say_text(World *w, uint32_t id, const char *name)
+/* A TEXT message with at most one %s or %q, filled in with a name. */
+void rules_text(World *w, uint32_t id, const char *name)
 {
     char *t = text_load(&w->game->text, id);
     if (!t) return;
     char *p = strstr(t, "%s");
+    if (!p) p = strstr(t, "%q");
     if (p) {
         *p = 0;
         snprintf(w->say, sizeof w->say, "%s%s%s", t, name ? name : "", p + 2);
-    } else say(w, t);
+    } else rules_say(w, t);
     free(t);
 }
 
@@ -54,15 +54,15 @@ int pack_weight(const World *w)
     return sum;
 }
 
-static uint32_t roll(World *w) { return (w->seed = w->seed * 1103515245u + 12345u) >> 16 & 0x7FFF; }
+uint32_t rules_roll(World *w) { return (w->seed = w->seed * 1103515245u + 12345u) >> 16 & 0x7FFF; }
 
-static int new_item(World *w, int type)
+int rules_new_item(World *w, int type)
 {
     if (type >= w->game->object_count) return -1;
     if (!type) { /* CODE.2 1f74:3028: any ordinary object */
         const uint8_t *o;
         do {
-            type = 1 + (int)(roll(w) % (uint32_t)(w->game->object_count - 1));
+            type = 1 + (int)(rules_roll(w) % (uint32_t)(w->game->object_count - 1));
             o = object_info(w->game, type);
         } while ((o[OB_FLAGS] & 0x80) || !((o[OB_KIND] & 0x40) || (o[OB_KIND] & 0x3F) == 6));
     }
@@ -74,9 +74,9 @@ static int new_item(World *w, int type)
     return -1;
 }
 
-static void free_item(World *w, int item)
+void rules_free_item(World *w, int item)
 {
-    for (int i = w->item[item].inside; i >= 0;) { int n = w->item[i].next; free_item(w, i); i = n; }
+    for (int i = w->item[item].inside; i >= 0;) { int n = w->item[i].next; rules_free_item(w, i); i = n; }
     w->item[item].used = 0;
 }
 
@@ -99,9 +99,9 @@ static int fits_inside(const World *w, int box, int item)
 static int plate_down(int t) { return t == 0x1F || t == 0x20; }
 
 /* Weight added to or taken from a pressure plate. CODE.2 0048:40cc, 0048:403f */
-static void weigh(World *w, int row, int col, int by)
+void rules_weigh(World *w, int level, int row, int col, int by)
 {
-    Level *lv = world_level(w);
+    Level *lv = w->levels[level];
     Square *s = &lv->sq[row][col];
     if (!(s->flags & SQ_PLATE) || !plate_down(lv->tile[row][col])) return;
     Plate *p = &lv->plates[s->value];
@@ -111,8 +111,13 @@ static void weigh(World *w, int row, int col, int by)
     int is = p->load >= p->want;
     if (was == is || !(s->flags & SQ_ACTIVE)) return;
     lv->tile[row][col] = is ? 0x20 : 0x1F;
+    int here = w->no;
+    w->no = level; /* a script speaks of its own level */
     run_script(w, p->script[!is]);
+    if (w->no == level) w->no = here;
 }
+
+static void weigh(World *w, int row, int col, int by) { rules_weigh(w, w->no, row, col, by); }
 
 int world_open(World *w, Game *g)
 {
@@ -130,11 +135,11 @@ int world_open(World *w, Game *g)
             const StartItems *s = &lv->start[k];
             int box = -1;
             for (int i = 0; i < s->count; i++) {
-                int it = new_item(w, s->type[i]);
+                int it = rules_new_item(w, s->type[i]);
                 if (it < 0) continue;
                 if (box < 0) append(w, &lv->sq[s->row][s->col].items, it);
                 else if (fits_inside(w, box, it)) append(w, &w->item[box].inside, it);
-                else { free_item(w, it); continue; }
+                else { rules_free_item(w, it); continue; }
                 if (info(w, it)[OB_HOLDS]) box = it;
             }
             if (lv->sq[s->row][s->col].flags & SQ_PLATE)
@@ -142,6 +147,8 @@ int world_open(World *w, Game *g)
                     lv->plates[lv->sq[s->row][s->col].value].load += item_weight(w, i);
         }
     }
+    magic_start(w);
+    magic_give_kano(w, 0);
     return 0;
 }
 
@@ -162,6 +169,7 @@ void world_go(World *w, int level, int row, int col)
     Level *to = w->levels[level];
     if (row < 0 || col < 0 || row >= to->h || col >= to->w) return;
     w->moved = level == w->no ? 1 : 2;
+    memset(w->magic.bolt, 0, sizeof w->magic.bolt);
     w->no = level;
     w->row = row;
     w->col = col;
@@ -226,7 +234,7 @@ void world_enter(World *w, int row, int col)
 }
 
 /* CODE.2 0048:4b45: items fall down pits and travel through portals too. */
-static void put_item(World *w, int level, int row, int col, int item)
+void rules_put_item(World *w, int level, int row, int col, int item)
 {
     for (int guard = 0; guard < 16; guard++) {
         Level *lv = w->levels[level];
@@ -251,7 +259,7 @@ static void spill(World *w, int row, int col)
 {
     int16_t i = world_level(w)->sq[row][col].items;
     world_level(w)->sq[row][col].items = -1;
-    while (i >= 0) { int16_t n = w->item[i].next; put_item(w, w->no, row, col, i); i = n; }
+    while (i >= 0) { int16_t n = w->item[i].next; rules_put_item(w, w->no, row, col, i); i = n; }
 }
 
 /* how: 0 on, 1 off, 2 toggle. CODE.2 0048:514f, 0048:521f, 0048:52ac */
@@ -288,6 +296,8 @@ static void switch_square(World *w, int how, int row, int col)
     }
 }
 
+void rules_open_gate(World *w, int row, int col) { switch_square(w, 0, row, col); }
+
 /* CODE.2 1f74:2872: script n is a count, then that many 5-byte commands. */
 static void run_script(World *w, int n)
 {
@@ -311,7 +321,7 @@ static void run_script(World *w, int n)
                 if (l->things[i].row == row && l->things[i].col == col) l->things[i].value = p[3];
             break;
         case 10: if (s->flags & SQ_PLATE) l->plates[s->value].want = p[3]; break;
-        case 11: { int it = new_item(w, p[3]); if (it >= 0) put_item(w, w->no, row, col, it); break; }
+        case 11: { int it = rules_new_item(w, p[3]); if (it >= 0) rules_put_item(w, w->no, row, col, it); break; }
         default: break; /* 5-9 need monsters, boulders and missiles */
         }
     }
@@ -321,6 +331,7 @@ static void run_script(World *w, int n)
 /* CODE.2 0048:2f36 */
 void world_tick(World *w)
 {
+    magic_tick(w);
     Level *lv = world_level(w);
     for (int i = 0; i < lv->gate_count; i++) {
         Gate *g = &lv->gates[i];
@@ -333,7 +344,7 @@ void world_tick(World *w)
             *t = k > 1 ? 0x1B : 0x16;
         } else {
             /* A gate does not close on the hero. */
-            if (k <= 3 && w->row == g->row && w->col == g->col) { g->state |= 8; continue; }
+            if (k <= 3 && ((w->row == g->row && w->col == g->col) || world_blocked(w, g->row, g->col))) { g->state |= 8; continue; }
             if (k == 0) g->state &= (uint8_t)~0x10; else k--;
             if (k < 3) *t = g->state & 0x40 ? 0x11 : 0x10;
         }
@@ -380,14 +391,14 @@ static void use_slot(World *w, const Square *s)
     for (int i = 0; i < PACK_MAX; i++) {
         if (w->pack[i] < 0 || w->item[w->pack[i]].type != p->want) continue;
         item_name(w, w->pack[i], name, sizeof name);
-        if (!(s->flags & SQ_ACTIVE)) { say_text(w, TEXT_FITS_NOTHING, name); return; }
+        if (!(s->flags & SQ_ACTIVE)) { rules_text(w, TEXT_FITS_NOTHING, name); return; }
         snprintf(w->say, sizeof w->say, "Used %s.", name);
-        free_item(w, w->pack[i]);
+        rules_free_item(w, w->pack[i]);
         w->pack[i] = -1;
         run_script(w, p->script[0]);
         return;
     }
-    say(w, "Something belongs in this hole, but you don't have it.");
+    rules_say(w, "Something belongs in this hole, but you don't have it.");
 }
 
 void world_use(World *w, int row, int col)
@@ -404,7 +415,7 @@ void world_use(World *w, int row, int col)
     } else if (kind == USE_LADDER || kind == USE_ARCH) {
         follow_link(w, s);
     } else if (kind == USE_LEVER) {
-        if (!(s->flags & SQ_ACTIVE) || !(s->flags & SQ_PLATE)) { say_text(w, TEXT_LEVER_STUCK, NULL); return; }
+        if (!(s->flags & SQ_ACTIVE) || !(s->flags & SQ_PLATE)) { rules_text(w, TEXT_LEVER_STUCK, NULL); return; }
         int side = lv->tile[row][col] - 0x19;
         lv->tile[row][col] = (uint8_t)(0x19 + !side);
         run_script(w, lv->plates[s->value].script[side]);
@@ -412,7 +423,7 @@ void world_use(World *w, int row, int col)
     else world_take(w, row, col, -1);
 }
 
-static int free_slot(const World *w)
+int rules_free_slot(const World *w)
 {
     for (int i = 0; i < (w->small_pack ? SHELF_MAX : PACK_MAX); i++)
         if (w->pack[i] < 0 && (i < SHELF_MAX || i >= SLOT_MORE)) return i;
@@ -444,12 +455,12 @@ int world_place(World *w, int from, int to)
     if (from == to || from < 0 || to < 0 || from >= PACK_MAX || to >= PACK_MAX || w->pack[from] < 0) return 0;
     if (world_pack_into(w, from, to)) return 1;
     int item = w->pack[from], other = w->pack[to];
-    if (!suits(w, to, item) || (other >= 0 && !suits(w, from, other))) { say(w, "That doesn't go there."); return 0; }
+    if (!suits(w, to, item) || (other >= 0 && !suits(w, from, other))) { rules_say(w, "That doesn't go there."); return 0; }
     if (to == SLOT_RIGHT || to == SLOT_LEFT) {
         int hand = to == SLOT_RIGHT ? SLOT_LEFT : SLOT_RIGHT;
         if (hand != from && w->pack[hand] >= 0 && (two_handed(w, item) || two_handed(w, w->pack[hand]))) {
-            int room = free_slot(w);
-            if (room < 0) { say_text(w, TEXT_TWO_HANDS, NULL); return 0; }
+            int room = rules_free_slot(w);
+            if (room < 0) { rules_text(w, TEXT_TWO_HANDS, NULL); return 0; }
             w->pack[room] = w->pack[hand];
             w->pack[hand] = -1;
         }
@@ -463,8 +474,8 @@ int world_wear(World *w, int slot)
 {
     if (slot < 0 || slot >= PACK_MAX || w->pack[slot] < 0) return 0;
     if (slot >= SLOT_HEAD && slot < SLOT_MORE) {
-        int room = free_slot(w);
-        if (room < 0) { say(w, "Your pack is full."); return 0; }
+        int room = rules_free_slot(w);
+        if (room < 0) { rules_say(w, "Your pack is full."); return 0; }
         return world_place(w, slot, room);
     }
     int kind = info(w, w->pack[slot])[OB_KIND], k = kind & 0x3F;
@@ -480,8 +491,8 @@ int world_take(World *w, int row, int col, int item)
     int16_t *p = &lv->sq[row][col].items;
     if (*p < 0) return -1;
     while (item < 0 ? w->item[*p].next >= 0 : *p != item) { p = &w->item[*p].next; if (*p < 0) return -1; }
-    int slot = free_slot(w);
-    if (slot < 0) { say(w, "Your pack is full."); return -1; }
+    int slot = rules_free_slot(w);
+    if (slot < 0) { rules_say(w, "Your pack is full."); return -1; }
     item = *p;
     *p = w->item[item].next;
     w->item[item].next = -1;
@@ -501,7 +512,7 @@ int world_drop(World *w, int slot, int row, int col)
     if (t < 0x17 || t > 0x28) return 0;
     int item = w->pack[slot];
     w->pack[slot] = -1;
-    put_item(w, w->no, row, col, item);
+    rules_put_item(w, w->no, row, col, item);
     return 1;
 }
 
@@ -510,14 +521,14 @@ int world_unpack(World *w, int slot)
     if (slot < 0 || slot >= PACK_MAX || w->pack[slot] < 0) return 0;
     Item *box = &w->item[w->pack[slot]];
     int moved = 0, to;
-    while (box->inside >= 0 && (to = free_slot(w)) >= 0) {
+    while (box->inside >= 0 && (to = rules_free_slot(w)) >= 0) {
         int16_t i = box->inside;
         box->inside = w->item[i].next;
         w->item[i].next = -1;
         w->pack[to] = i;
         moved++;
     }
-    if (box->inside >= 0) say(w, "Your pack is full.");
+    if (box->inside >= 0) rules_say(w, "Your pack is full.");
     return moved;
 }
 
@@ -531,7 +542,8 @@ int world_pack_into(World *w, int slot, int box)
 
 /* The save is this build's own structures, guarded by their size and a checksum. */
 typedef struct { char magic[8]; uint32_t level_size, item_size, count, no, row, col, seed, sum; } SaveHead;
-static const char save_magic[8] = "RESUM02", save_magic1[8] = "RESUM01"; /* 01 had no figure: all 48 slots were shelves */
+static const char save_magic[8] = "RESUM03", save_magic2[8] = "RESUM02", /* 02 had no spells */
+                  save_magic1[8] = "RESUM01"; /* 01 had no figure either: all 48 slots were shelves */
 
 static uint32_t mix(uint32_t h, const void *p, size_t n)
 {
@@ -556,8 +568,9 @@ int world_save(const World *w, const char *path)
     if (!f) { free(l); return -1; }
     SaveHead h = { "", sizeof(Level), sizeof(Item), (uint32_t)w->count, (uint32_t)w->no, (uint32_t)w->row, (uint32_t)w->col, w->seed, 2166136261u };
     memcpy(h.magic, save_magic, 8);
-    h.sum = mix(mix(h.sum, w->item, sizeof w->item), w->pack, sizeof w->pack);
-    int ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(w->item, sizeof w->item, 1, f) == 1 && fwrite(w->pack, sizeof w->pack, 1, f) == 1;
+    h.sum = mix(mix(mix(h.sum, w->item, sizeof w->item), w->pack, sizeof w->pack), &w->magic, sizeof w->magic);
+    int ok = fwrite(&h, sizeof h, 1, f) == 1 && fwrite(w->item, sizeof w->item, 1, f) == 1 && fwrite(w->pack, sizeof w->pack, 1, f) == 1 &&
+             fwrite(&w->magic, sizeof w->magic, 1, f) == 1;
     for (int i = 0; i < w->count && ok; i++) {
         strip(l, w->levels[i]);
         h.sum = mix(h.sum, l, sizeof *l);
@@ -578,10 +591,15 @@ int world_load(World *w, const char *path)
     SaveHead h;
     uint32_t sum = 2166136261u;
     World *n = calloc(1, sizeof *n);
-    int ok = n && fread(&h, sizeof h, 1, f) == 1 && (!memcmp(h.magic, save_magic, 8) || !memcmp(h.magic, save_magic1, 8)) && h.level_size == sizeof(Level) &&
+    int ok = n && fread(&h, sizeof h, 1, f) == 1 && (!memcmp(h.magic, save_magic, 8) || !memcmp(h.magic, save_magic2, 8) || !memcmp(h.magic, save_magic1, 8)) && h.level_size == sizeof(Level) &&
              h.item_size == sizeof(Item) && h.count == (uint32_t)w->count && h.no < h.count &&
              fread(n->item, sizeof n->item, 1, f) == 1 && fread(n->pack, sizeof n->pack, 1, f) == 1;
+    int spells = ok && !memcmp(h.magic, save_magic, 8);
     if (ok) sum = mix(mix(sum, n->item, sizeof n->item), n->pack, sizeof n->pack);
+    if (spells) {
+        ok = fread(&n->magic, sizeof n->magic, 1, f) == 1;
+        sum = mix(sum, &n->magic, sizeof n->magic);
+    }
     for (int i = 0; ok && i < w->count; i++) {
         Level *l = n->levels[i] = malloc(sizeof *l);
         ok = l && fread(l, sizeof *l, 1, f) == 1;
@@ -604,12 +622,14 @@ int world_load(World *w, const char *path)
     n->small_pack = 0;
     for (int i = SLOT_HEAD; i < SLOT_MORE && !memcmp(h.magic, save_magic1, 8); i++) {
         if (n->pack[i] < 0) continue;
-        int item = n->pack[i], room = free_slot(n);
+        int item = n->pack[i], room = rules_free_slot(n);
         n->pack[i] = -1;
         if (room >= 0) n->pack[room] = (int16_t)item;
         else append(n, &n->levels[n->no]->sq[n->row][n->col].items, item);
     }
+    if (!spells) { magic_start(n); magic_give_kano(n, 1); }
     n->small_pack = w->small_pack;
+    n->facing = w->facing;
     n->moved = 2;
     n->dirty = 1;
     *w = *n;

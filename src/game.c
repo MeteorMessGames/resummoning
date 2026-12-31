@@ -45,6 +45,8 @@ const char *game_open(Game *g, const char *folder)
     g->art_floor_item = word(g->init, 5);
     g->art_worn = word(g->init, 4);
     g->art_portrait = word(g->init, 6);
+    g->art_page = word(g->init, 8);
+    g->art_missile = word(g->init, 10) + 0x2E;
     g->start_level = g->init[g->init_len - 4];
     g->start_row = g->init[g->init_len - 3];
     g->start_col = g->init[g->init_len - 2];
@@ -57,6 +59,9 @@ const char *game_open(Game *g, const char *folder)
     memcpy(g->walls.swap, code + DS + 0x578, sizeof g->walls.swap);
     memcpy(g->walls.rule, code + DS + 0x5a5, sizeof g->walls.rule);
     memcpy(g->walls.over, code + DS + 0x659, sizeof g->walls.over);
+    memcpy(g->page, code + DS + 0x82e, sizeof g->page);
+    memcpy(g->brew, code + DS + 0x758, 12);
+    for (int i = 0; i < 12; i++) g->joins[i] = word(code + DS + 0xace, i);
     memcpy(g->body, code + DS + 0x78a, sizeof g->body);
     free(code);
     g->objects = slurp(folder, "OBJECTS", &n);

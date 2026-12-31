@@ -8,11 +8,14 @@ typedef struct {
     uint8_t palette[768];       /* 8-bit RGB */
     uint8_t *init;              /* INIT: tuning numbers and picture bases */
     size_t init_len;
-    int art_tiles, art_hero, art_npc, art_decor, art_icon, art_floor_item, art_worn, art_portrait;
+    int art_tiles, art_hero, art_npc, art_decor, art_icon, art_floor_item, art_worn, art_portrait, art_page, art_missile;
     int start_level, start_row, start_col;
     uint8_t edge[20];           /* which wall ends each wall shape has */
     uint8_t body[10];           /* first body frame for each step */
     WallRules walls;
+    uint8_t page[26];           /* spell on each parchment page, 255 none */
+    uint8_t brew[15];           /* pairs: what is in the other hand, potion made; 0 ends */
+    uint16_t joins[12];         /* hand signs that need a pause before the next */
     uint8_t *objects;           /* OBJECTS: 4-byte header, then 15 bytes for each kind */
     int object_count, object_text; /* TEXT number of the first name */
     Image *cache;               /* one per RESOURCE entry, loaded on demand */

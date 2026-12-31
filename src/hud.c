@@ -5,12 +5,11 @@
 
 /* RESOURCE numbers. Positions are the original's: CODE.2 1f74:6bba and what it calls. */
 enum { ART_PANEL = 3, ART_BLUE_GEM = 4, ART_GREEN_GEM = 5, ART_GOLD_BUTTON = 6, ART_SPELLS = 7, ART_DOLL = 8, ART_HILTS = 9,
-       ART_BLADE = 10, ART_STAFF = 12, ART_CREST = 15, ART_DISK = 20, ART_BAG = 42, ART_ATTACK = 48, ART_FIST = 50 };
+       ART_BLADE = 10, ART_STAFF = 12, ART_CREST = 15, ART_DISK = 20, ART_BAG = 42, ART_ATTACK = 48, ART_FACE = 49, ART_FIST = 50,
+       ART_MEMO = 51, ART_HAND = 54, ART_CASTING = 55, ART_SPELL_ICON = 69 };
 enum { DOLL_X = 0, DOLL_Y = 72, DOLL_W = 96, HERO_PORTRAIT = 83 };
 enum { INIT_WORN_AT = 0x1D, INIT_MARBLE = 0x1EF, TEXT_LEVEL = 0x15, TEXT_WEIGHT = 0x81, TEXT_CAN_DO = 0x82, TEXT_DAMAGE = 0x83,
        TEXT_TWO_HANDS = 0x85 };
-/* No character generator yet: an even-handed beginner. */
-enum { START_ATTRIBUTE = 15 };
 
 int hud_open(Hud *h, const Game *g)
 {
@@ -31,6 +30,14 @@ static int pixel(const Image *im, int frame, int x, int y)
     if (im->h > 1 && frame >= im->frames) return -1;
     int c = im->pixels[((im->h == 1 ? 0 : frame * im->h) + y) * im->w + x];
     return c == im->transparent ? -1 : c;
+}
+
+/* The top or bottom rows of a picture only. */
+static void put_rows(Hud *h, const Image *im, int x, int y, int from, int to)
+{
+    if (!im) return;
+    for (int r = from; r < to && r < tall(im); r++)
+        for (int c = 0; c < im->w; c++) { int p = pixel(im, 0, c, r); if (p >= 0) dot(h, x + c, y + r, (uint8_t)p); }
 }
 
 static void put(Hud *h, const Image *im, int frame, int x, int y)
@@ -106,6 +113,8 @@ static void kilograms(int weight, char *out, size_t n) { snprintf(out, n, "%d.%d
 static void describe(Hud *h, World *w, int slot)
 {
     int it = w->pack[slot], line = 148;
+    const Image *page = item_page(w, it) ? game_image(w->game, w->game->art_page + item_page(w, it) - 1) : NULL;
+    if (page) { put(h, page, 0, 150, 138); return; }
     const uint8_t *o = object_info(w->game, w->item[it].type);
     char s[200], t[80], u[80];
     item_name(w, it, s, sizeof s);
@@ -145,6 +154,24 @@ static void attack_buttons(Hud *h, World *w)
     }
 }
 
+static void spell_buttons(Hud *h, World *w)
+{
+    const Magic *m = &w->magic;
+    uint8_t s[SPELL_LEN];
+    if (m->casting) { /* CODE.2 1f74:5c74 */
+        spell_signs(w, m->spell, s);
+        put(h, game_image(w->game, ART_CASTING), 0, 262, 18);
+        put(h, game_image(w->game, ART_HAND), m->blank || !m->sign ? 0 : s[m->sign - 1] + 1, 270, 29);
+        return;
+    }
+    put(h, game_image(w->game, ART_SPELLS), 0, 262, 18);
+    for (int i = 0; i < CLASSES; i++) {
+        int k = m->chosen[i], x = 266 + 25 * (i % 2), y = 23 + 26 * (i / 2);
+        if (m->ready[i * 10 + k]) put(h, game_image(w->game, ART_SPELL_ICON + i), k, x, y);
+        else put(h, game_image(w->game, ART_FACE), 1, x, y);
+    }
+}
+
 void hud_draw(Hud *h, World *w, int over, int held, const char *say)
 {
     const Game *g = w->game;
@@ -156,8 +183,11 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
     put(h, game_image(gm, ART_HILTS), 0, 52, 18);
     put(h, game_image(gm, ART_BLADE), 0, 57, 26);
     put(h, game_image(gm, ART_HILTS), 1, 89, 18);
-    put(h, game_image(gm, ART_STAFF), 0, 92, 26);
-    int load = pack_weight(w), full = load * 5 / (START_ATTRIBUTE * 10);
+    const Magic *m = &w->magic;
+    int gone = m->points_max > 0 ? 40 - (m->points * 40 + m->points_max - 1) / m->points_max : 40;
+    put_rows(h, game_image(gm, ART_STAFF + 1), 92, 26, 0, gone); /* spent */
+    put_rows(h, game_image(gm, ART_STAFF), 92, 26, gone, 40);
+    int load = pack_weight(w), full = load * 5 / (w->magic.attribute[STRENGTH] * 10);
     put(h, game_image(gm, ART_BAG + (full > 5 ? 5 : full)), 0, 62, 35);
     for (int i = 0; i < SHELF_MAX; i++) {
         int it = w->pack[shelf_slot(w, i)];
@@ -166,16 +196,21 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
         if (im) put(h, im, 0, 105 + 20 * (i % 4), 21 + 20 * (i / 4) + 16 - tall(im));
     }
     attack_buttons(h, w);
-    put(h, game_image(gm, ART_SPELLS), 0, 262, 18);
+    spell_buttons(h, w);
     draw_doll(h, w, held);
 
     put(h, game_image(gm, ART_GREEN_GEM), 0, 186, 72);
     marble(h, g, 80, 194, 40, 108, 0x70);
     static const char *const attribute[6] = { "st:", "ag:", "en:", "ac:", "tl:", "pw:" };
-    for (int i = 0; i < 6; i++) {
-        snprintf(s, sizeof s, "%d", START_ATTRIBUTE);
+    for (int i = 0; i < 6 && !h->skills; i++) {
+        snprintf(s, sizeof s, "%d", m->attribute[i]);
         text(h, 198 + 54 * (i / 3), 87 + 10 * (i % 3), attribute[i]);
         text(h, 228 + 54 * (i / 3), 87 + 10 * (i % 3), s);
+    }
+    for (int i = 0; i < CLASSES && h->skills; i++) {
+        char t[60];
+        snprintf(s, sizeof s, "%s: %d", message(w, 0x2A + i, t, sizeof t), m->skill[i]);
+        text(h, 198, 82 + 9 * i, s);
     }
     put(h, game_image(gm, ART_BLUE_GEM), 0, 102, 128);
     marble(h, g, 136, 110, 56, 192, 0x80);
@@ -186,7 +221,10 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
         text(h, 118, 148, message(w, TEXT_LEVEL, s, sizeof s));
         kilograms(load, s, sizeof s);
         text(h, 118, 158, s);
-        text(h, 209, 184, "EXP: 0");
+        snprintf(s, sizeof s, "EXP: %d", (int)m->exp);
+        text(h, 209, 184, s);
+        snprintf(s, sizeof s, "Magic: %d/%d", (int)m->points, (int)m->points_max);
+        text(h, 118, 168, s);
     }
     put(h, game_image(gm, ART_DISK), 0, 284, 139);
     if (say && *say) text(h, 5, 4, say);
@@ -199,8 +237,9 @@ int hud_hit(Hud *h, World *w, int x, int y)
     if (x < 0 || y < 0 || x >= PANEL_W || y >= PANEL_H) return HUD_NONE;
     if (y < 18) return HUD_BAR;
     if (x >= 103 && x < 183 && y >= 19 && y < 119) return shelf_slot(w, (y - 19) / 20 * 4 + (x - 103) / 20);
-    if (y < 72) return x < 50 ? HUD_FACE : x < 187 ? HUD_BAR : x < 262 ? HUD_ATTACK : HUD_SPELL;
+    if (y < 72) return x < 50 ? HUD_FACE : x < 187 ? HUD_BAR : x < 262 ? HUD_ATTACK : HUD_SPELL + (x >= 287) + 2 * (y >= 44);
     if (x >= 282 && x < 302 && y >= 137 && y < 153) return HUD_DISK;
+    if (x >= 190 && x < 306 && y >= 76 && y < 124) return HUD_STATS;
     if (x >= DOLL_X + DOLL_W) return HUD_NONE;
     for (int i = (int)sizeof wear_order - 1; i >= 0; i--) {
         int s = wear_order[i], ix, iy;
@@ -216,4 +255,58 @@ int hud_doll_slot(const World *w, int item, int x)
     if (kind == 7 && w->pack[SLOT_BACK] >= 0) return SLOT_BACK; /* an arrow, into the quiver */
     if (kind < 6) return SLOT_HEAD + kind;
     return x < DOLL_X + DOLL_W / 2 ? SLOT_RIGHT : SLOT_LEFT;
+}
+
+/* ---- Memorising. CODE.2 0048:591c ---- */
+
+int hud_memo_sign(const World *w, int k)
+{
+    for (int i = 0; i < HANDS; i++) if (w->magic.hands[i] && k-- == 0) return i;
+    return -1;
+}
+
+static int known_spells(const World *w, uint8_t *list)
+{
+    int n = 0;
+    for (int i = 0; i < 36; i++) if (w->magic.known[i]) list[n++] = (uint8_t)i;
+    return n;
+}
+
+static int list_step(int n) { return n > 14 ? 256 / n : 18; }
+
+void hud_memorise(Hud *h, World *w, const uint8_t *signs, int n, int list, uint8_t *px, uint8_t *solid)
+{
+    /* Borrows the panel's pixels: the panel is drawn afresh every time. */
+    const Image *back = game_image(w->game, ART_MEMO), *hand = game_image(w->game, ART_HAND);
+    memset(h->px, 0, sizeof h->px);
+    put(h, back, 0, 0, 0);
+    for (int k = 0, i; (i = hud_memo_sign(w, k)) >= 0; k++) {
+        char key[2] = { (char)('A' + k), 0 };
+        put(h, hand, i + 1, 0x49 + 32 * (k % 6), 7 + 33 * (k / 6));
+        text(h, 0x59 + 32 * (k % 6), 7 + 33 * (k / 6) + 25, key);
+    }
+    for (int i = 0; i < n; i++) put(h, hand, signs[i] + 1, 150 - 16 * n + 32 * i, 75);
+    if (list) {
+        uint8_t s[SPELLS];
+        int count = known_spells(w, s);
+        for (int i = 0; i < count; i++) put(h, game_image(w->game, ART_SPELL_ICON + s[i] / 10), s[i] % 10, 22 + i * list_step(count), 110);
+    }
+    memcpy(px, h->px, MEMO_W * MEMO_H);
+    for (int y = 0; y < MEMO_H; y++)
+        for (int x = 0; x < MEMO_W; x++)
+            solid[y * MEMO_W + x] = (back && pixel(back, 0, x, y) >= 0) || px[y * MEMO_W + x];
+}
+
+int hud_memo_hit(const World *w, int list, int x, int y)
+{
+    if (x >= 22 && x < 54 && y >= 31 && y < 50) return MEMO_CLOSE;
+    if (x >= 285 && x < 306 && y >= 79 && y < 100) return MEMO_BACK;
+    if (x >= 18 && x < 282 && y >= 75 && y < 107) return MEMO_DONE;
+    if (x >= 73 && x < 265 && y >= 7 && y < 73) return hud_memo_sign(w, (y - 7) / 33 * 6 + (x - 73) / 32);
+    if (list && y >= 110 && y < 126 && x >= 22) {
+        uint8_t s[SPELLS];
+        int count = known_spells(w, s), k = count ? (x - 22) / list_step(count) : 0;
+        if (k < count) return MEMO_SPELL + s[k];
+    }
+    return MEMO_NONE;
 }

@@ -3,6 +3,7 @@
 #ifndef WORLD_H
 #define WORLD_H
 #include "game.h"
+#include "magic.h"
 
 enum { LEVELS_MAX = 64, ITEMS_MAX = 6000, PACK_MAX = 48, HERO_WEIGHT = 100 };
 
@@ -15,7 +16,7 @@ typedef struct { uint8_t type, used; uint16_t charges; int16_t next, inside; } I
 /* Fields of a 15-byte OBJECTS record. */
 enum { OB_SIZE, OB_NAME, OB_WEIGHT, OB_HOLDS, OB_CHARGES = 9, OB_ICON, OB_FLAGS, OB_KIND = 13 };
 
-typedef struct {
+typedef struct World {
     Game *game;
     Level *levels[LEVELS_MAX];
     int count, no, row, col;     /* current level and the hero's square */
@@ -24,6 +25,8 @@ typedef struct {
     uint32_t seed;
     int small_pack;              /* the original's 20 shelves only */
     int shelf_page;              /* which 20 shelves show */
+    int facing;                  /* which way the hero looks, 0-7 */
+    Magic magic;
     int moved;                   /* the rules moved the hero: 1 same level, 2 new level */
     int dirty;                   /* walls or gates changed: light the level again */
     char say[512];               /* message for the player; empty when read */
@@ -35,6 +38,8 @@ Level *world_level(World *w);
 void world_go(World *w, int level, int row, int col);
 void world_enter(World *w, int row, int col);   /* the hero stepped onto a square */
 void world_tick(World *w);                      /* 1/9 second: gates slide */
+
+int world_blocked(const World *w, int row, int col); /* does a magic wall stand here? */
 
 /* Archways, ladders: walking against the square in direction dr, dc. Returns 1 if it led somewhere. */
 int world_push(World *w, int row, int col, int dr, int dc);

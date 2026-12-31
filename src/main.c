@@ -43,7 +43,9 @@ typedef struct {
     double beat, gate_beat;               /* time left over from the last tick */
     int want, want_row, want_col;         /* what to use on arrival, a USE_ value */
     Hud hud;
-    SDL_Texture *panel;
+    SDL_Texture *panel, *memo;
+    int memo_open, memo_n;                /* memorising a spell, and the signs so far */
+    uint8_t memo_sign[SPELL_LEN];
     double lift, lift_to, slide_beat;     /* panel lines raised above the smallest size */
     double slide_was;
     int sliding, slide_from;              /* dragging the panel by its top edge */
@@ -54,6 +56,8 @@ typedef struct {
     double toast_left;
     int keep;                             /* write saves and settings */
     int quit;
+    int slant;                            /* last direction made with two keys, or -1 */
+    Uint32 slant_at;
     int trace;                            /* testing: print position, facing and view each frame */
     SDL_Window *win;
     SDL_Renderer *ren;
@@ -225,12 +229,16 @@ static void settle(App *a)
     if (w->say[0]) { toast(a, w->say); w->say[0] = 0; }
 }
 
+static const World *walls_of; /* for open_square() */
+
 static int new_game(App *a)
 {
     world_close(&a->world);
     if (world_open(&a->world, &a->game)) return -1;
     a->world.small_pack = a->classic;
     a->drag = -1;
+    walls_of = &a->world;
+    magic_starting_gear(&a->world);
     world_go(&a->world, a->game.start_level, a->game.start_row, a->game.start_col);
     a->world.moved = 2;
     a->hero.facing = 1;
@@ -249,19 +257,22 @@ static int load_game(App *a, const char *name)
     return 0;
 }
 
+/* Can the hero stand here? */
+static int open_square(const Level *lv, int r, int c) { return level_walkable(lv, r, c) && !world_blocked(walls_of, r, c); }
+
 /* Diagonal steps may not cut wall corners. */
 static int can_step(const Level *lv, int r, int c, int d)
 {
     int dr = face_step[d][0], dc = face_step[d][1];
-    if (!level_walkable(lv, r + dr, c + dc)) return 0;
-    return !dr || !dc || (level_walkable(lv, r + dr, c) && level_walkable(lv, r, c + dc));
+    if (!open_square(lv, r + dr, c + dc)) return 0;
+    return !dr || !dc || (open_square(lv, r + dr, c) && open_square(lv, r, c + dc));
 }
 
 /* Is the hero's footprint clear at this exact position? */
 static int fits(const Level *lv, double row, double col)
 {
     for (int i = 0; i < 4; i++)
-        if (!level_walkable(lv, (int)floor(row + (i & 1 ? BODY : -BODY) + 0.5), (int)floor(col + (i & 2 ? BODY : -BODY) + 0.5)))
+        if (!open_square(lv, (int)floor(row + (i & 1 ? BODY : -BODY) + 0.5), (int)floor(col + (i & 2 ? BODY : -BODY) + 0.5)))
             return 0;
     return 1;
 }
@@ -425,7 +436,7 @@ static int in_reach(App *a, int r, int c)
     int dr = r - a->hero.row, dc = c - a->hero.col;
     if (abs(dr) > 1 || abs(dc) > 1) return 0;
     if (!dr || !dc) return 1;
-    return level_walkable(lv_of(a), a->hero.row + dr, a->hero.col) || level_walkable(lv_of(a), a->hero.row, a->hero.col + dc);
+    return open_square(lv_of(a), a->hero.row + dr, a->hero.col) || open_square(lv_of(a), a->hero.row, a->hero.col + dc);
 }
 
 static void use(App *a, int r, int c)
@@ -445,11 +456,23 @@ static void use(App *a, int r, int c)
 }
 
 /* Walks `pixels` along the held direction or the route. */
+/* Fingers never leave two keys at the same instant: for a moment after one is let
+ * go the hero keeps their slant, or they would always end up facing sideways. */
+static int steady_direction(App *a)
+{
+    int d = held_direction();
+    Uint32 now = SDL_GetTicks();
+    if (a->classic || d < 0) { a->slant = -1; return d; }
+    if (d % 2 == 0) { a->slant = d; a->slant_at = now; } /* two keys */
+    else if (a->slant >= 0 && now - a->slant_at < 90 && ((d - a->slant) & 7) % 6 == 1) return a->slant;
+    return d;
+}
+
 static void step_hero(App *a, double pixels)
 {
     Hero *h = &a->hero;
     double dr = 0, dc = 0;
-    int busy = a->map_open || a->menu_open || a->page[0], d = busy ? -1 : held_direction(), keys = d >= 0;
+    int busy = a->map_open || a->menu_open || a->page[0], d = busy ? -1 : steady_direction(a), keys = d >= 0;
     if (keys) {
         a->path_len = 0;
         a->want = USE_NONE;
@@ -506,6 +529,9 @@ static void step_hero(App *a, double pixels)
     }
 }
 
+/* The Swiftness spell. */
+static double swift(const App *a) { return a->world.magic.timer[T_SWIFT] ? 1.5 : 1; }
+
 /* Keeps the hero away from the edges of the view, as the original did. */
 static void follow(App *a, double wx, double wy)
 {
@@ -521,7 +547,7 @@ static void classic_tick(App *a)
 {
     double x = (a->col - a->row) * 32, y = (a->col + a->row) * 16;
     int level = a->world.no;
-    step_hero(a, STEP_PIXELS);
+    step_hero(a, STEP_PIXELS * swift(a));
     double nx = (a->col - a->row) * 32, ny = (a->col + a->row) * 16;
     if (level != a->world.no || fabs(nx - x) > 16 || fabs(ny - y) > 16) return;
     double left = nx - (a->cam_x - 160), top = ny - (a->cam_y - 64);
@@ -536,7 +562,8 @@ static void update(App *a, double dt)
     Hero *h = &a->hero;
     a->toast_left -= dt;
     slide_keys(a, dt);
-    if (a->menu_open) return;
+    if (a->menu_open || a->memo_open) return;
+    a->world.facing = h->facing;
     a->idle += dt;
     a->beat += dt * TICK_RATE;
     if (a->classic) {
@@ -544,7 +571,7 @@ static void update(App *a, double dt)
         if (a->idle * TICK_RATE > 8) h->step = 1;
     } else {
         a->beat = 0;
-        step_hero(a, STEP_PIXELS * TICK_RATE * dt * (a->can_run && (SDL_GetModState() & KMOD_SHIFT) ? RUN_FACTOR : 1));
+        step_hero(a, STEP_PIXELS * TICK_RATE * dt * (a->can_run && (SDL_GetModState() & KMOD_SHIFT) ? RUN_FACTOR : 1) * swift(a));
         if (a->idle > 0.12) h->step = 1;
     }
     for (a->gate_beat += dt * TICK_RATE; a->gate_beat >= 1; a->gate_beat -= 1) world_tick(&a->world);
@@ -790,12 +817,170 @@ static void draw_slot_label(App *a)
 {
     int s = slot_at(a), x, y, k = panel_at(a, &x, &y);
     char name[80];
+    int h0 = panel_hit(a);
+    if (!a->classic && h0 >= HUD_SPELL && h0 < HUD_SPELL + CLASSES) {
+        const Magic *m = &a->world.magic;
+        int cls = h0 - HUD_SPELL, spell = cls * 10 + m->chosen[cls];
+        char sp[40], line[100];
+        spell_name(&a->world, spell, sp, sizeof sp);
+        if (m->ready[spell]) snprintf(line, sizeof line, "%s x%d, costs %d  [F%d]", sp, m->ready[spell], spell_cost(&a->world, spell), cls + 1);
+        else snprintf(line, sizeof line, "Nothing memorised  [F10]");
+        float w = ui_width(&a->ui, line, 16) + 14 * a->ui.scale, h = 24 * a->ui.scale;
+        SDL_FRect b = { a->mx - w / 2, a->my - h - 8.0f * k, w, h };
+        ui_box(&a->ui, b, panel, edge);
+        ui_text(&a->ui, b.x + 7 * a->ui.scale, b.y + 3 * a->ui.scale, 16, ink, line);
+        return;
+    }
     if (a->classic || s < 0 || a->drag >= 0 || a->world.pack[s] < 0 || a->lift > 100) return;
     item_name(&a->world, a->world.pack[s], name, sizeof name);
     float w = ui_width(&a->ui, name, 16) + 14 * a->ui.scale, h = 24 * a->ui.scale;
     SDL_FRect b = { a->mx - w / 2, a->my - h - 8.0f * k, w, h };
     ui_box(&a->ui, b, panel, edge);
     ui_text(&a->ui, b.x + 7 * a->ui.scale, b.y + 3 * a->ui.scale, 16, ink, name);
+}
+
+/* ---- Memorising spells ---- */
+
+static int memo_at(const App *a, int *x, int *y)
+{
+    int rw, rh;
+    SDL_GetRendererOutputSize(a->ren, &rw, &rh);
+    int s = a->classic ? a->zoom : (rw / MEMO_W < rh * 6 / 10 / MEMO_H ? rw / MEMO_W : rh * 6 / 10 / MEMO_H);
+    if (s < 1) s = 1;
+    *x = (rw - MEMO_W * s) / 2;
+    *y = a->classic ? a->view_y : (rh - PANEL_MIN * (int)(rh * 0.21 / PANEL_MIN + 0.5) - MEMO_H * s) / 2;
+    return s;
+}
+
+static int memo_hit(const App *a)
+{
+    int x, y, s = memo_at(a, &x, &y);
+    if (a->mx < x || a->my < y) return MEMO_NONE;
+    return hud_memo_hit(&a->world, !a->classic, (a->mx - x) / s, (a->my - y) / s);
+}
+
+static void draw_memo(App *a)
+{
+    static uint8_t px[MEMO_W * MEMO_H], solid[MEMO_W * MEMO_H];
+    int x, y, s = memo_at(a, &x, &y), pitch;
+    void *t;
+    float k = a->ui.scale;
+    hud_memorise(&a->hud, &a->world, a->memo_sign, a->memo_n, !a->classic, px, solid);
+    if (SDL_LockTexture(a->memo, NULL, &t, &pitch) == 0) {
+        for (int r = 0; r < MEMO_H; r++)
+            for (int c = 0; c < MEMO_W; c++) {
+                const uint8_t *p = a->game.palette + px[r * MEMO_W + c] * 3;
+                ((uint32_t *)((char *)t + r * pitch))[c] = !solid[r * MEMO_W + c] ? 0 : 0xFF000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+            }
+        SDL_UnlockTexture(a->memo);
+    }
+    SDL_SetTextureBlendMode(a->memo, SDL_BLENDMODE_BLEND);
+    SDL_Rect to = { x, y, MEMO_W * s, MEMO_H * s };
+    SDL_RenderCopy(a->ren, a->memo, NULL, &to);
+    if (a->classic) return;
+    int hit = memo_hit(a);
+    char line[160], name[40];
+    if (a->toast_left > 0) snprintf(line, sizeof line, "%.150s", a->toast);
+    else if (hit >= MEMO_SPELL) {
+        int spell = hit - MEMO_SPELL, cls = spell / 10;
+        spell_name(&a->world, spell, name, sizeof name);
+        snprintf(line, sizeof line, "%s: costs %d. %d ready. Click to memorise (%d of %d held).", name, spell_cost(&a->world, spell),
+                 a->world.magic.ready[spell], magic_held(&a->world, cls), magic_room(&a->world, cls));
+    } else {
+        int known = 0;
+        for (int i = 0; i < 36; i++) known |= a->world.magic.known[i];
+        snprintf(line, sizeof line, "%s", known ? "Click a spell below to memorise it, or make its signs and press Enter." : "You know no spells. Read a parchment first.");
+    }
+    float w = ui_width(&a->ui, line, 17);
+    SDL_FRect b = { x + (MEMO_W * s - w) / 2 - 10 * k, y + MEMO_H * s + 4 * k, w + 20 * k, 30 * k };
+    ui_box(&a->ui, b, panel, edge);
+    ui_text(&a->ui, b.x + 10 * k, b.y + 5 * k, 17, ink, line);
+}
+
+static void memo_open(App *a)
+{
+    a->memo_open = 1;
+    a->toast_left = 0;
+    a->memo_n = 0;
+    a->path_len = 0;
+    a->want = USE_NONE;
+    a->map_open = 0;
+    a->drag = -1;
+    slide(a, 0);
+}
+
+static void memo_add(App *a, int sign)
+{
+    /* The original will not take the same sign twice running: no spell has that. */
+    if (sign < 0 || sign >= HANDS || a->memo_n >= SPELL_LEN || (a->memo_n && a->memo_sign[a->memo_n - 1] == sign)) return;
+    a->memo_sign[a->memo_n++] = (uint8_t)sign;
+}
+
+static void memo_done(App *a)
+{
+    if (!a->memo_n) return;
+    int ok = magic_memorise(&a->world, a->memo_sign, a->memo_n);
+    a->memo_n = 0;
+    if (ok && !a->world.say[0]) toast(a, "Memorised.");
+    else if (!ok && !a->classic) toast(a, "Those signs make no spell.");
+    settle(a);
+}
+
+static void memo_do(App *a, int hit)
+{
+    if (hit == MEMO_CLOSE) a->memo_open = 0;
+    else if (hit == MEMO_BACK) { if (a->memo_n) a->memo_n--; }
+    else if (hit == MEMO_DONE) memo_done(a);
+    else if (hit >= MEMO_SPELL) {
+        int spell = hit - MEMO_SPELL, cls = spell / 10;
+        /* Here the original would make the hero forget another spell at random. */
+        if (magic_held(&a->world, cls) >= magic_room(&a->world, cls)) { toast(a, "You can't hold more spells of this kind. Cast one first."); return; }
+        a->memo_n = spell_signs(&a->world, spell, a->memo_sign);
+        memo_done(a);
+    } else if (hit >= 0) memo_add(a, hit);
+}
+
+static void memo_key(App *a, SDL_Keycode k)
+{
+    if (k == SDLK_ESCAPE || k == SDLK_F10) memo_do(a, MEMO_CLOSE);
+    else if (k == SDLK_BACKSPACE) memo_do(a, MEMO_BACK);
+    else if (k == SDLK_RETURN) memo_do(a, MEMO_DONE);
+    else if (k >= SDLK_a && k <= SDLK_l) memo_add(a, hud_memo_sign(&a->world, k - SDLK_a));
+}
+
+/* Modern: turn a little if that puts a Kano door in the line of fire. */
+static void aim_kano(App *a)
+{
+    static const int turns[3] = { 0, 1, 7 };
+    const Level *lv = lv_of(a);
+    if (a->classic) return;
+    for (int i = 0; i < 3; i++) {
+        int f = (a->hero.facing + turns[i]) & 7, r = a->hero.row, c = a->hero.col;
+        do { r += face_step[f][0]; c += face_step[f][1]; } while (open_square(lv, r, c));
+        if (r < 0 || c < 0 || r >= lv->h || c >= lv->w || !lv->seen[r][c] || !(lv->sq[r][c].flags & SQ_GATE)) continue;
+        if (!(lv->gates[lv->sq[r][c].value].state & 0x20)) continue;
+        a->hero.facing = a->world.facing = f;
+        return;
+    }
+}
+
+/* A rune, potion or the map, from the pack. */
+static void use_item(App *a, int slot)
+{
+    int it = a->world.pack[slot];
+    if (it >= 0 && object_info(&a->game, a->world.item[it].type)[OB_ICON + 2] == 30) aim_kano(a);
+    if (magic_use(&a->world, slot) == 2) { a->map_open = 1; a->path_len = 0; }
+    settle(a);
+}
+
+/* Spell gems: click or F1-F4. */
+static void cast(App *a, int cls)
+{
+    int held = magic_held(&a->world, cls);
+    if (!held && !a->classic) { memo_open(a); return; }
+    if (cls * 10 + a->world.magic.chosen[cls] == SPELL_KANO) aim_kano(a);
+    magic_cast(&a->world, cls);
+    settle(a);
 }
 
 /* ---- Menu ---- */
@@ -944,7 +1129,7 @@ static void draw_map(App *a)
             SDL_Color q = { 62, 66, 84, 255 };
             if (k == USE_ARCH || k == USE_LADDER) q = (SDL_Color){ 90, 200, 120, 255 };
             else if (t < 0x0F) q = (SDL_Color){ 150, 150, 165, 255 };
-            else if (!level_walkable(lv, r, c)) q = (SDL_Color){ 170, 116, 50, 255 };
+            else if (!open_square(lv, r, c)) q = (SDL_Color){ 170, 116, 50, 255 };
             else if (k == USE_LEVER || k == USE_SLOT) q = (SDL_Color){ 90, 150, 230, 255 };
             SDL_SetRenderDrawColor(a->ren, q.r, q.g, q.b, 255);
             SDL_Rect p = { x0 + c * s, y0 + r * s, s, s };
@@ -961,9 +1146,27 @@ static int floor_items(void *who, int row, int col, int *art, int max)
     int n = 0;
     for (int i = world_level(w)->sq[row][col].items; i >= 0; i = w->item[i].next) {
         if (n == max) { memmove(art, art + 1, (size_t)(max - 1) * sizeof *art); n--; }
-        art[n++] = w->game->art_floor_item + object_info(w->game, w->item[i].type)[OB_ICON];
+        art[n++] = (w->magic.timer[T_SIGHT] ? w->game->art_icon : w->game->art_floor_item) + object_info(w->game, w->item[i].type)[OB_ICON];
     }
     return n;
+}
+
+/* Bolts and magic walls. */
+static void draw_magic(App *a, int cx, int cy)
+{
+    const Magic *m = &a->world.magic;
+    for (int i = 0; i < BLOCKS_MAX; i++) {
+        const Block *b = &m->block[i];
+        if (b->live && b->level == a->world.no && lv_of(a)->seen[b->row][b->col])
+            draw_image(&a->scr, &a->game, 59, b->frame, square_x(b->row, b->col) - cx, square_y(b->row, b->col) + 4 - cy);
+    }
+    for (int i = 0; i < BOLTS_MAX; i++) {
+        const Bolt *b = &m->bolt[i];
+        const Image *im = b->live ? game_image(&a->game, b->art) : NULL;
+        if (!im) continue;
+        int f = b->burst ? (b->burst - 1 < im->frames ? b->burst - 1 : im->frames - 1) : im->frames == 8 ? b->frame & 7 : 0;
+        draw_image(&a->scr, &a->game, b->art, f, b->y - b->x + 16 - im->w / 2 - cx, (b->x + b->y) / 2 + 2 - im->h / 2 - cy);
+    }
 }
 
 static void draw(App *a)
@@ -976,6 +1179,7 @@ static void draw(App *a)
     camera(a, &cx, &cy);
     if (a->trace) printf("%.3f %.3f %d %d %.3f %.3f\n", (a->col - a->row) * 32, (a->col + a->row) * 16, a->hero.facing, a->hero.step, cx, cy);
     draw_level(&a->scr, &a->game, lv_of(a), &a->hero, (int)floor(cx), (int)floor(cy), floor_items, &a->world);
+    draw_magic(a, (int)floor(cx), (int)floor(cy));
     if (SDL_LockTexture(a->tex, NULL, &px, &pitch) == 0) {
         for (int y = 0; y < a->scr.h; y++) {
             uint32_t *d = (uint32_t *)((char *)px + y * pitch);
@@ -993,12 +1197,13 @@ static void draw(App *a)
     SDL_RenderSetClipRect(a->ren, &view);
     SDL_RenderCopy(a->ren, a->tex, NULL, &to);
     SDL_RenderSetClipRect(a->ren, NULL);
-    if (!a->classic && !a->map_open && !a->menu_open && !a->page[0]) draw_labels(a);
+    if (!a->classic && !a->map_open && !a->menu_open && !a->memo_open && !a->page[0]) draw_labels(a);
     if (a->map_open) draw_map(a);
     else draw_panel(a);
     if (!a->map_open && !a->menu_open) { draw_slot_label(a); draw_carried(a); }
+    if (a->memo_open) draw_memo(a);
     if (a->page[0]) draw_note(a, a->page, 1);
-    else if (a->toast_left > 0 && (!a->classic || hud_text_width(&a->hud, a->toast) >= 300)) draw_note(a, a->toast, 0);
+    else if (a->toast_left > 0 && !(a->memo_open && !a->classic) && (!a->classic || hud_text_width(&a->hud, a->toast) >= 300)) draw_note(a, a->toast, 0);
     if (a->menu_open) draw_menu(a);
 }
 
@@ -1016,7 +1221,14 @@ static void on_key(App *a, SDL_Keysym k)
         return;
     }
     if (a->page[0]) { a->page[0] = 0; return; }
+    if (a->memo_open) { memo_key(a, k.sym); return; }
+    if (k.sym >= SDLK_F1 && k.sym <= SDLK_F4) {
+        if (k.mod & KMOD_ALT) { magic_cycle(&a->world, k.sym - SDLK_F1); settle(a); }
+        else cast(a, k.sym - SDLK_F1);
+        return;
+    }
     switch (k.sym) {
+    case SDLK_F10: memo_open(a); break;
     case SDLK_ESCAPE:
         if (a->drag >= 0) a->drag = -1;
         else if (a->map_open || a->lift_to > 0) { a->map_open = 0; slide(a, 0); }
@@ -1044,6 +1256,12 @@ static void on_button(App *a, int button)
         return;
     }
     if (a->page[0]) { a->page[0] = 0; a->hold = 1e9; return; }
+    if (a->memo_open) {
+        a->hold = 1e9;
+        if (button == SDL_BUTTON_LEFT) memo_do(a, memo_hit(a));
+        else if (button == SDL_BUTTON_RIGHT) memo_do(a, MEMO_CLOSE);
+        return;
+    }
     if (a->map_open) return;
     int px, py, hit = panel_hit(a);
     if (a->drag >= 0) { /* carrying something */
@@ -1057,16 +1275,26 @@ static void on_button(App *a, int button)
         a->hold = 1e9;
         if (hit >= 0 && hit < PACK_MAX) {
             if (w->pack[hit] < 0) return;
+            int it = w->pack[hit];
+            if (item_page(w, it)) { magic_read(w, it); settle(a); if (button != SDL_BUTTON_LEFT) return; }
             if (button == SDL_BUTTON_LEFT) { a->drag = hit; a->drag_x = a->mx; a->drag_y = a->my; }
             else if (button == SDL_BUTTON_RIGHT) {
+                if (!a->classic && item_usable(w, it)) { use_item(a, hit); return; }
                 if (!(w->item[w->pack[hit]].inside >= 0 && world_unpack(w, hit))) world_wear(w, hit);
                 settle(a);
             }
         } else if (hit == HUD_DISK) { a->menu_open = 1; a->menu_at = 0; a->path_len = 0; }
         else if (hit == HUD_FACE) slide(a, a->lift_to > 64 ? 0 : PANEL_H);
         else if (hit == HUD_BAR && button == SDL_BUTTON_LEFT) { a->sliding = 1; a->slide_from = a->my; a->slide_was = a->lift; }
-        else if (hit == HUD_ATTACK) toast(a, "Fighting isn't in this version yet.");
-        else if (hit == HUD_SPELL) toast(a, "Magic isn't in this version yet.");
+        else if (hit == HUD_ATTACK) {
+            int hand = py < 44 ? SLOT_RIGHT : SLOT_LEFT;
+            if (w->pack[hand] >= 0 && item_usable(w, w->pack[hand])) use_item(a, hand);
+            else toast(a, "Fighting isn't in this version yet.");
+        } else if (hit == HUD_STATS) a->hud.skills = !a->hud.skills;
+        else if (hit >= HUD_SPELL && hit < HUD_SPELL + CLASSES) {
+            if (button == SDL_BUTTON_RIGHT) { magic_cycle(w, hit - HUD_SPELL); settle(a); }
+            else if (button == SDL_BUTTON_LEFT) cast(a, hit - HUD_SPELL);
+        }
         return;
     }
     if (button != SDL_BUTTON_LEFT) return;
@@ -1091,7 +1319,7 @@ int main(int argc, char **argv)
     const char *shot = NULL;
     int force_classic = 0; /* testing */
     int frames = 0, at[3] = { -1, 0, 0 };
-    a.drag = -1;
+    a.drag = a.slant = -1;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--shot") && i + 1 < argc) { shot = argv[++i]; frames = 30; }
         else if (!strcmp(argv[i], "--trace")) a.trace = 1;
@@ -1139,14 +1367,15 @@ int main(int argc, char **argv)
     if (a.full) SDL_SetWindowFullscreen(a.win, SDL_WINDOW_FULLSCREEN_DESKTOP);
     resize(&a);
     a.panel = SDL_CreateTexture(a.ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, PANEL_W, PANEL_H);
-    if (!a.panel || hud_open(&a.hud, &a.game) || ui_open(&a.ui, a.ren, &a.game) || new_game(&a)) {
+    a.memo = SDL_CreateTexture(a.ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, MEMO_W, MEMO_H);
+    if (!a.panel || !a.memo || hud_open(&a.hud, &a.game) || ui_open(&a.ui, a.ren, &a.game) || new_game(&a)) {
         SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Resummoning", "The game files could not be read, or there is not enough memory.", a.win);
         SDL_Quit();
         return 1;
     }
     if (at[0] >= 0) { world_go(&a.world, at[0], at[1], at[2]); settle(&a); }
     else if (a.keep && !load_game(&a, "auto.sav")) toast(&a, "Welcome back. Esc opens the menu.");
-    else toast(&a, a.classic ? "Esc opens the menu." : "WASD or click to move. E to use, I for your pack and gear, M for the map, Esc for the menu.");
+    else toast(&a, a.classic ? "Esc opens the menu." : "WASD or click to move. E to use, I for your pack and gear, F10 for spells, M for the map, Esc for the menu.");
 
     Uint64 last = SDL_GetPerformanceCounter();
     SDL_RendererInfo info;
@@ -1181,7 +1410,7 @@ int main(int argc, char **argv)
         last = now;
         if (dt > 0.05) dt = 0.05;
         a.hold -= dt;
-        if ((SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) && a.hold <= 0 && a.drag < 0 && !a.sliding && !a.map_open && !a.menu_open && !a.page[0]) {
+        if ((SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) && a.hold <= 0 && a.drag < 0 && !a.sliding && !a.map_open && !a.memo_open && !a.menu_open && !a.page[0]) {
             click(&a, 0); /* keep following a held button */
             a.hold = 0.1;
         }
