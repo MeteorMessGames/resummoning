@@ -11,6 +11,7 @@ typedef struct {
     int art_tiles, art_hero, art_npc, art_decor;
     int start_level, start_row, start_col;
     uint8_t edge[20];           /* which wall ends each wall shape has */
+    uint8_t body[10];           /* first body frame for each step */
     WallRules walls;
     Image *cache;               /* one per RESOURCE entry, loaded on demand */
     uint8_t *cached;
@@ -25,6 +26,7 @@ typedef struct { int w, h; uint8_t *px; } Screen;
 
 void draw_image(Screen *s, Game *g, int id, int frame, int x, int y);
 
+/* facing: 0 is one row up (up-right on screen), then clockwise. step: 0-5 walk. */
 typedef struct { int row, col; int dx, dy; int facing, step; } Hero;
 
 /* Draws the lit part of the level with world point (camx, camy) at top left. */

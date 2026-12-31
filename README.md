@@ -10,7 +10,7 @@ Status: early. You can walk around the original dungeon levels. There are no
 items, monsters, doors, combat, magic, saves or sound yet.
 
 ## Controls
-- Move: WASD, arrow keys or numpad, or click (or hold) on the floor
+- Move: WASD, arrow keys or numpad, or click (or hold) on the floor. Hold Shift to run.
 - Zoom: mouse wheel. Map: Tab or M. Full screen: F11 or Alt+Enter. Quit: Esc
 - Page Up / Page Down: preview other levels (temporary)
 

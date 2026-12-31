@@ -2,6 +2,7 @@
 #define _XOPEN_SOURCE 700
 #include "game.h"
 #include <SDL.h>
+#include <math.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,16 +12,28 @@
 #include <shlobj.h>
 #endif
 
-enum { TICK_MS = 16, STEP_TICKS = 12, MIN_ZOOM = 1, MAX_ZOOM = 6 };
+enum { MAX_ZOOM = 16 };
+
+/* The original moves the hero 8 pixels per tick, along whichever screen axis is
+ * longer, on a clock of 18.2 / 2 ticks a second. */
+#define TICK_RATE 9.1
+#define STEP_PIXELS 8.0
+#define RUN_FACTOR 1.75   /* our addition, with Shift */
+#define BODY 0.19         /* half the hero's footprint, in squares */
 
 typedef struct {
     Game game;
     Level level;
     int level_no;
     Hero hero;
-    int to_row, to_col, tick;             /* step in progress when tick > 0 */
+    double row, col;                      /* exact position in squares; .0 is a square's middle */
+    double walked, idle;                  /* pixels walked, seconds since the last step */
+    double cam_x, cam_y;                  /* world pixel in the middle of the window */
     int16_t path[LEVEL_MAX * LEVEL_MAX];  /* click-to-move route, last square first */
     int path_len;
+    double hold;                          /* seconds until a held click aims again */
+    Uint32 wheel_at;                      /* when the wheel may zoom again */
+    int zoom_by;                          /* player's change from the automatic zoom */
     int zoom, map_open, full;
     SDL_Window *win;
     SDL_Renderer *ren;
@@ -122,7 +135,11 @@ static void enter_level(App *a, int no, int row, int col)
     a->level = next;
     a->level_no = no;
     a->hero = (Hero){ row, col, 0, 0, a->hero.facing, 0 };
-    a->tick = a->path_len = 0;
+    a->row = row;
+    a->col = col;
+    a->path_len = 0;
+    a->cam_x = square_x(row, col) + 16;
+    a->cam_y = square_y(row, col) + 16;
     level_light(&a->level, row, col);
     level_shape(&a->level, &a->game.walls);
     char title[80];
@@ -138,21 +155,47 @@ static int can_step(const Level *lv, int r, int c, int d)
     return !dr || !dc || (level_walkable(lv, r + dr, c) && level_walkable(lv, r, c + dc));
 }
 
+/* Is the hero's footprint clear at this exact position? */
+static int fits(const Level *lv, double row, double col)
+{
+    for (int i = 0; i < 4; i++)
+        if (!level_walkable(lv, (int)floor(row + (i & 1 ? BODY : -BODY) + 0.5), (int)floor(col + (i & 2 ? BODY : -BODY) + 0.5)))
+            return 0;
+    return 1;
+}
+
+static int clear_line(const App *a, double row, double col)
+{
+    double dr = row - a->row, dc = col - a->col;
+    int n = (int)(hypot(dr, dc) / 0.1) + 1;
+    for (int i = 1; i <= n; i++)
+        if (!fits(&a->level, a->row + dr * i / n, a->col + dc * i / n)) return 0;
+    return 1;
+}
+
+/* Skip ahead to the furthest route square the hero can walk straight to. */
+static void straighten(App *a)
+{
+    for (int i = 0; i < a->path_len - 1; i++)
+        if (clear_line(a, a->path[i] / LEVEL_MAX, a->path[i] % LEVEL_MAX)) { a->path_len = i + 1; return; }
+}
+
+/* Walks to the square, or to the reachable one nearest to it. */
 static void route_to(App *a, int row, int col)
 {
     static int16_t from[LEVEL_MAX * LEVEL_MAX], queue[LEVEL_MAX * LEVEL_MAX];
+    int start = a->hero.row * LEVEL_MAX + a->hero.col, goal = start, best = 1 << 30, head = 0, tail = 0;
     a->path_len = 0;
-    if (!level_walkable(&a->level, row, col) || !a->level.seen[row][col]) return;
-    int r0 = a->tick ? a->to_row : a->hero.row, c0 = a->tick ? a->to_col : a->hero.col;
-    int start = r0 * LEVEL_MAX + c0, goal = row * LEVEL_MAX + col, head = 0, tail = 0;
     memset(from, -1, sizeof from);
     from[start] = (int16_t)start;
     queue[tail++] = (int16_t)start;
-    while (head < tail && from[goal] < 0) {
-        int at = queue[head++];
+    while (head < tail) {
+        int at = queue[head++], r = at / LEVEL_MAX, c = at % LEVEL_MAX;
+        int away = (r - row) * (r - row) + (c - col) * (c - col);
+        if (a->level.seen[r][c] && away < best) { best = away; goal = at; }
+        if (!away) break;
         for (int k = 0; k < 8; k++) {
             int d = k < 4 ? k * 2 : k * 2 - 7; /* straight steps first */
-            int r = at / LEVEL_MAX, c = at % LEVEL_MAX;
             if (!can_step(&a->level, r, c, d)) continue;
             int to = (r + face_step[d][0]) * LEVEL_MAX + c + face_step[d][1];
             if (from[to] >= 0) continue;
@@ -160,8 +203,8 @@ static void route_to(App *a, int row, int col)
             queue[tail++] = (int16_t)to;
         }
     }
-    if (from[goal] < 0) return;
     for (int at = goal; at != start; at = from[at]) a->path[a->path_len++] = (int16_t)at;
+    straighten(a);
 }
 
 /* Direction held on the keyboard, or -1. Keys are screen directions. */
@@ -181,64 +224,90 @@ static int held_direction(void)
     return dir[y + 1][x + 1];
 }
 
-static void begin_step(App *a)
+/* Moves up to (dr, dc) squares, sliding along walls. Returns 1 if it moved. */
+static int walk(App *a, double dr, double dc)
 {
-    int d = held_direction();
-    if (d >= 0) {
-        a->path_len = 0;
-        a->hero.facing = d;
-        if (!can_step(&a->level, a->hero.row, a->hero.col, d)) { /* slide along walls */
-            int l = (d + 7) & 7, r = (d + 1) & 7;
-            int okl = can_step(&a->level, a->hero.row, a->hero.col, l), okr = can_step(&a->level, a->hero.row, a->hero.col, r);
-            if (okl == okr) d = -1; else d = okl ? l : r;
-        }
-    } else if (a->path_len) {
-        int at = a->path[--a->path_len];
-        int dr = at / LEVEL_MAX - a->hero.row, dc = at % LEVEL_MAX - a->hero.col;
-        for (int k = 0; k < 8; k++) if (face_step[k][0] == dr && face_step[k][1] == dc) d = k;
-        if (d < 0 || !can_step(&a->level, a->hero.row, a->hero.col, d)) { a->path_len = 0; d = -1; }
-    }
-    if (d < 0) { a->hero.step = 0; return; }
-    a->hero.facing = d;
-    a->to_row = a->hero.row + face_step[d][0];
-    a->to_col = a->hero.col + face_step[d][1];
-    a->tick = 1;
+    int moved = 0;
+    if (dr != 0 && fits(&a->level, a->row + dr, a->col)) { a->row += dr; moved = 1; }
+    if (dc != 0 && fits(&a->level, a->row, a->col + dc)) { a->col += dc; moved = 1; }
+    return moved;
 }
 
-static void update(App *a)
+static void update(App *a, double dt)
 {
     Hero *h = &a->hero;
-    if (!a->tick) begin_step(a);
-    if (!a->tick) return;
-    int w = square_x(a->to_row, a->to_col) - square_x(h->row, h->col);
-    int v = square_y(a->to_row, a->to_col) - square_y(h->row, h->col);
-    h->dx = w * a->tick / STEP_TICKS;
-    h->dy = v * a->tick / STEP_TICKS;
-    h->step = 1 + a->tick * 2 / STEP_TICKS % 2 + ((h->row + h->col) & 1) * 2;
-    if (++a->tick > STEP_TICKS) {
-        h->row = a->to_row;
-        h->col = a->to_col;
-        h->dx = h->dy = 0;
-        a->tick = 0;
-        level_light(&a->level, h->row, h->col);
+    double budget = STEP_PIXELS * TICK_RATE * dt * (SDL_GetModState() & KMOD_SHIFT ? RUN_FACTOR : 1);
+    double dr = 0, dc = 0;
+    int d = a->map_open ? -1 : held_direction();
+    if (d >= 0) {
+        a->path_len = 0;
+        dr = face_step[d][0];
+        dc = face_step[d][1];
+    } else if (a->path_len) {
+        int at = a->path[a->path_len - 1];
+        dr = at / LEVEL_MAX - a->row;
+        dc = at % LEVEL_MAX - a->col;
+        if (hypot(dr, dc) > 1e-9) d = (int)floor(atan2(dc, -dr) / (M_PI / 4) + 0.5) & 7;
+    }
+    int moved = 0;
+    if (d >= 0) {
+        double sx = fabs(dc - dr) * 32, sy = fabs(dc + dr) * 16, len = sx > sy ? sx : sy, k = budget / len;
+        if (a->path_len && k > 1) k = 1;
+        h->facing = d;
+        moved = walk(a, dr * k, dc * k);
+        if (moved) a->walked += len * k;
+    }
+    if (a->path_len) {
+        int at = a->path[a->path_len - 1];
+        if (hypot(at / LEVEL_MAX - a->row, at % LEVEL_MAX - a->col) < 1e-6) { a->path_len--; straighten(a); }
+        else if (!moved) a->path_len = 0;
+    }
+    a->idle = moved ? 0 : a->idle + dt;
+    if (moved) h->step = (int)(a->walked / STEP_PIXELS) % 6;
+    else if (a->idle > 0.12) h->step = 1; /* standing */
+
+    int row = (int)floor(a->row + 0.5), col = (int)floor(a->col + 0.5);
+    double wx = (a->col - a->row) * 32, wy = (a->col + a->row) * 16;
+    if (row != h->row || col != h->col) {
+        h->row = row;
+        h->col = col;
+        level_light(&a->level, row, col);
         level_shape(&a->level, &a->game.walls);
     }
+    h->dx = (int)floor(wx + 0.5) - square_x(row, col);
+    h->dy = (int)floor(wy + 0.5) - square_y(row, col);
+
+    /* Like the original, the view waits until the hero nears its edge. */
+    double mx = (a->scr.w ? a->scr.w : 320) * 0.22, my = (a->scr.h ? a->scr.h : 180) * 0.18;
+    if (a->cam_x < wx + 16 - mx) a->cam_x = wx + 16 - mx;
+    if (a->cam_x > wx + 16 + mx) a->cam_x = wx + 16 + mx;
+    if (a->cam_y < wy + 16 - my) a->cam_y = wy + 16 - my;
+    if (a->cam_y > wy + 16 + my) a->cam_y = wy + 16 + my;
 }
 
-static void camera(const App *a, int *x, int *y)
+/* World position of the window's top left corner. */
+static void camera(const App *a, double *x, double *y)
 {
-    *x = square_x(a->hero.row, a->hero.col) + a->hero.dx + 16 - a->scr.w / 2;
-    *y = square_y(a->hero.row, a->hero.col) + a->hero.dy + 16 - a->scr.h / 2;
+    int w, h;
+    SDL_GetRendererOutputSize(a->ren, &w, &h);
+    *x = a->cam_x - w / 2.0 / a->zoom;
+    *y = a->cam_y - h / 2.0 / a->zoom;
 }
 
 static void resize(App *a)
 {
     int w, h;
     SDL_GetRendererOutputSize(a->ren, &w, &h);
-    w = (w + a->zoom - 1) / a->zoom;
-    h = (h + a->zoom - 1) / a->zoom;
-    if (w < 1) w = 1;
-    if (h < 1) h = 1;
+    /* By default show about as much of the dungeon as the original did. */
+    double fit = w / 320.0 < h / 200.0 ? w / 320.0 : h / 200.0;
+    int base = (int)(fit + 0.5);
+    if (base < 1) base = 1;
+    if (base > MAX_ZOOM) base = MAX_ZOOM;
+    if (a->zoom_by < 1 - base) a->zoom_by = 1 - base;
+    if (a->zoom_by > MAX_ZOOM - base) a->zoom_by = MAX_ZOOM - base;
+    a->zoom = base + a->zoom_by;
+    w = w / a->zoom + 2; /* spare pixels let the view slide smoothly */
+    h = h / a->zoom + 2;
     if (a->tex && w == a->scr.w && h == a->scr.h) return;
     uint8_t *px = malloc((size_t)w * h);
     SDL_Texture *t = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, w, h);
@@ -251,7 +320,8 @@ static void resize(App *a)
 
 static void click(App *a, int mx, int my)
 {
-    int ww, wh, rw, rh, cx, cy;
+    int ww, wh, rw, rh;
+    double cx, cy;
     SDL_GetWindowSize(a->win, &ww, &wh);
     SDL_GetRendererOutputSize(a->ren, &rw, &rh);
     if (!ww || !wh) return;
@@ -259,7 +329,7 @@ static void click(App *a, int mx, int my)
     /* The middle of a square's floor diamond is (16, 24) from its corner. */
     double x = (double)mx * rw / ww / a->zoom + cx - 16, y = (double)my * rh / wh / a->zoom + cy - 24;
     int col = (int)SDL_floor((x / 32 + y / 16) / 2 + 0.5), row = (int)SDL_floor((y / 16 - x / 32) / 2 + 0.5);
-    if (row >= 0 && col >= 0 && row < a->level.h && col < a->level.w) route_to(a, row, col);
+    route_to(a, row, col);
 }
 
 static void draw_map(App *a)
@@ -290,12 +360,13 @@ static void draw_map(App *a)
 
 static void draw(App *a)
 {
-    int cx, cy, pitch;
+    int pitch;
+    double cx, cy;
     void *px;
     resize(a);
     if (!a->tex) return;
     camera(a, &cx, &cy);
-    draw_level(&a->scr, &a->game, &a->level, &a->hero, cx, cy);
+    draw_level(&a->scr, &a->game, &a->level, &a->hero, (int)floor(cx), (int)floor(cy));
     if (SDL_LockTexture(a->tex, NULL, &px, &pitch) == 0) {
         for (int y = 0; y < a->scr.h; y++) {
             uint32_t *d = (uint32_t *)((char *)px + y * pitch);
@@ -308,7 +379,7 @@ static void draw(App *a)
     }
     SDL_SetRenderDrawColor(a->ren, 0, 0, 0, 255);
     SDL_RenderClear(a->ren);
-    SDL_Rect to = { 0, 0, a->scr.w * a->zoom, a->scr.h * a->zoom };
+    SDL_Rect to = { -(int)((cx - floor(cx)) * a->zoom + 0.5), -(int)((cy - floor(cy)) * a->zoom + 0.5), a->scr.w * a->zoom, a->scr.h * a->zoom };
     SDL_RenderCopy(a->ren, a->tex, NULL, &to);
     if (a->map_open) draw_map(a);
     SDL_RenderPresent(a->ren);
@@ -343,9 +414,12 @@ int main(int argc, char **argv)
         else snprintf(folder, sizeof folder, "%s", argv[i]);
     }
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "nearest");
+    SDL_SetHint(SDL_HINT_WINDOWS_DPI_AWARENESS, "permonitorv2");
     if (SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "SDL: %s\n", SDL_GetError()); return 1; }
-    a.zoom = 2;
-    a.win = SDL_CreateWindow("Resummoning", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720,
+    a.zoom = 1;
+    SDL_Rect desk = { 0, 0, 1280, 720 };
+    SDL_GetDisplayUsableBounds(0, &desk);
+    a.win = SDL_CreateWindow("Resummoning", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, desk.w * 85 / 100, desk.h * 85 / 100,
                              SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
     if (a.win) a.ren = SDL_CreateRenderer(a.win, -1, SDL_RENDERER_PRESENTVSYNC);
     if (a.win && !a.ren) a.ren = SDL_CreateRenderer(a.win, -1, SDL_RENDERER_SOFTWARE);
@@ -376,23 +450,34 @@ int main(int argc, char **argv)
     enter_level(&a, a.game.start_level, a.game.start_row, a.game.start_col);
 
     int run = 1;
-    Uint32 last = SDL_GetTicks();
+    Uint64 last = SDL_GetPerformanceCounter();
+    SDL_RendererInfo info;
+    int vsync = !SDL_GetRendererInfo(a.ren, &info) && (info.flags & SDL_RENDERER_PRESENTVSYNC);
     while (run) {
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) run = 0;
             else if (e.type == SDL_KEYDOWN && !e.key.repeat) run &= on_key(&a, e.key.keysym);
-            else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT && !a.map_open) click(&a, e.button.x, e.button.y);
-            else if (e.type == SDL_MOUSEMOTION && (e.motion.state & SDL_BUTTON_LMASK) && !a.map_open) click(&a, e.motion.x, e.motion.y);
-            else if (e.type == SDL_MOUSEWHEEL) {
-                a.zoom += (e.wheel.y > 0) - (e.wheel.y < 0);
-                if (a.zoom < MIN_ZOOM) a.zoom = MIN_ZOOM;
-                if (a.zoom > MAX_ZOOM) a.zoom = MAX_ZOOM;
+            else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT && !a.map_open) { click(&a, e.button.x, e.button.y); a.hold = 0.25; }
+            else if (e.type == SDL_MOUSEWHEEL && e.wheel.y) {
+                /* One zoom step per flick, however many events the wheel sends. */
+                if (SDL_TICKS_PASSED(SDL_GetTicks(), a.wheel_at)) {
+                    a.zoom_by += e.wheel.y > 0 ? 1 : -1;
+                    a.wheel_at = SDL_GetTicks() + 120;
+                }
             } else if (e.type == SDL_DROPFILE) SDL_free(e.drop.file);
         }
-        Uint32 now = SDL_GetTicks();
-        if (now - last > 250) last = now - 250;
-        while (now - last >= TICK_MS) { update(&a); last += TICK_MS; }
+        Uint64 now = SDL_GetPerformanceCounter();
+        double dt = (double)(now - last) / (double)SDL_GetPerformanceFrequency();
+        last = now;
+        if (dt > 0.05) dt = 0.05;
+        int mx, my;
+        a.hold -= dt;
+        if ((SDL_GetMouseState(&mx, &my) & SDL_BUTTON_LMASK) && !a.map_open && a.hold <= 0) {
+            click(&a, mx, my); /* keep following a held button */
+            a.hold = 0.1;
+        }
+        update(&a, dt);
         draw(&a);
         if (shot && --frames <= 0) {
             FILE *f = fopen(shot, "wb");
@@ -403,7 +488,7 @@ int main(int argc, char **argv)
             }
             run = 0;
         }
-        SDL_Delay(1);
+        if (!vsync) SDL_Delay(4);
     }
     game_close(&a.game);
     free(a.scr.px);

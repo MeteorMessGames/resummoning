@@ -53,6 +53,7 @@ const char *game_open(Game *g, const char *folder)
     memcpy(g->walls.swap, code + DS + 0x578, sizeof g->walls.swap);
     memcpy(g->walls.rule, code + DS + 0x5a5, sizeof g->walls.rule);
     memcpy(g->walls.over, code + DS + 0x659, sizeof g->walls.over);
+    memcpy(g->body, code + DS + 0x78a, sizeof g->body);
     free(code);
     g->cache = calloc(g->res.count, sizeof *g->cache);
     g->cached = calloc(g->res.count, 1);
@@ -141,12 +142,13 @@ static void wall_square(Screen *s, Game *g, const Level *lv, int r, int c, int x
 }
 
 /* CODE.2 1f74:2d13: legs, feet, body, head. Starting clothes only. */
+/* The art's first facing is straight up, one turn before direction 0. */
 static void draw_hero(Screen *s, Game *g, const Hero *h, int x, int y)
 {
-    int d = h->facing & 7, f = h->step * 8 + d;
+    int d = (h->facing + 1) & 7, f = h->step * 8 + d;
     draw_image(s, g, g->art_hero, f, x, y + 13);
     draw_image(s, g, g->art_hero + 1, f, x, y + 18);
-    draw_image(s, g, g->art_hero + 31, f, x, y + 5);
+    draw_image(s, g, g->art_hero + 31, g->body[h->step] + d, x, y + 5);
     draw_image(s, g, g->art_hero + 2, d, x + 8, y);
 }
 
