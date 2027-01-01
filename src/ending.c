@@ -684,3 +684,73 @@ void ending_draw(Ending *e, Screen *s, uint8_t palette[768])
     if (q->dark & DARK_EYES) black(palette, 0xD0, 0xDF);
     for (int i = q->lo * 3; q->hi && i < (q->hi + 1) * 3; i++) palette[i] = (uint8_t)((palette[i] * q->share + q->rgb[i % 3] * 255 / 63 * (8 - q->share)) / 8);
 }
+
+/* Painted pictures have frames of their own where the original changed its colours: the portal's sixteen, and the glow of the
+ * room's crystals. Whoever wins is drawn in colours that never fade before the end (DARK_EYES is for none of their pictures). */
+int ending_list(Ending *e, EndShow out[ENDING_SHOWS], EndLight *light)
+{
+    enum { GLOW = 1, PHASES = 16, WIDE = 160, HIGH = 200 };
+    const EndFrame *q = &e->frame[e->at];
+    Game *g = e->pen.game;
+    int last = e->which == ENDING_LAST, n = 0, fades = q->hi > 0, all = fades && q->lo == 0 && q->hi == 255;
+    int phase = q->cycle ? (int)(e->t / 6) : 0;
+    memset(light, 0, sizeof *light);
+    if (all) {
+        for (int i = 0; i < 3; i++) light->rgb[i] = (uint8_t)(q->rgb[i] * 255 / 63);
+        light->part = (8 - q->share) * 255 / 8;
+    }
+    if (q->say && last) light->credit = text_load(&g->text, (uint32_t)q->say);
+    else if (q->say) light->say = game_tale(g, q->say);
+    for (int i = 0; i < q->count && n < ENDING_SHOWS - 1; i++) {
+        const EndPut *p = &e->put[q->first + i];
+        int base = last ? 0 : g->init[4] + g->init[5] * 256, far = p->kind == VINES || p->id == SKY || p->id == SKY_LOW, w = 0, h = 0;
+        EndShow s = { .id = base + p->id, .frame = p->frame, .x = p->x, .y = p->y, .share = 8, .solid = 255, .mirror = p->kind == BACK };
+        if (!last && far && (q->dark & DARK)) continue;
+        if (!last && fades && !all && far && !q->lo) s.share = q->share;
+        if (p->kind == VINES) {
+            w = p->of * 8;
+            h = p->part * 16;
+            s.id = ENDING_FRAME;
+            s.frame = w * 1000 + h;
+        } else if (p->kind == DOORS) {
+            s.full_w = WIDE; s.full_h = HIGH; s.w = WIDE; s.h = HIGH;
+            s.x = (float)(-p->part * 8);
+            s.frame = 0;
+            out[n++] = s;
+            s.x = (float)(WIDE + p->part * 8);
+            s.frame = 1;
+            out[n++] = s;
+            continue;
+        } else {
+            const Image *im = game_image(g, s.id);
+            if (!im) continue;
+            w = im->w;
+            h = im->h == 1 ? im->frames : im->h;
+        }
+        s.full_w = w;
+        s.full_h = h;
+        s.w = (float)w;
+        s.h = (float)h;
+        if (p->kind == SIZED) {
+            s.w = (float)((w * p->part + p->of / 2) / p->of);
+            s.h = (float)((h * p->part + p->of / 2) / p->of);
+        }
+        if (p->kind == PORTAL) { /* it grows from its middle */
+            if (!p->part) continue;
+            s.w = w * p->part / 64.0f;
+            s.h = h * p->part / 64.0f;
+            s.x += (w - s.w) / 2;
+            s.y += (h - s.h) / 2;
+            s.frame = phase % PHASES;
+        }
+        s.green = q->green && p->id == SPARK;
+        out[n++] = s;
+        if (!last && p->kind == PIC && p->id == ROOM && q->cycle) {
+            static const uint8_t pulse[8] = { 0, 60, 130, 200, 255, 200, 130, 60 };
+            s.frame = GLOW;
+            s.solid = pulse[phase % 8];
+            out[n++] = s;
+        }
+    }
+    return n;
+}

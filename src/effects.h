@@ -15,7 +15,11 @@ int effect_framed(int effect, int *w, int *h);         /* 1 if it has a frame, a
 void effect_draw(Screen *s, Game *g, int effect, double t, int x, int y);
 /* What effect_draw would put down then, from the place inside the frame, for a window that has painted pictures.
  * Returns how many, or 0 for an effect that can not be shown that way. */
-typedef struct { int id, x, y, mirror, left, right; } EffectPut; /* nothing of it shows outside left to right */
+typedef struct { int id, frame, x, y, mirror, left, right; /* nothing of it shows outside left to right */
+                 int top, dark, pic, how, phase; } EffectPut; /* or above line top. dark: all black. The rest is for effect_bend */
 enum { EFFECT_PUTS = 12 };
+/* How far line `line` of it is pushed to the right, and whether that changes little by little from line to line. */
+int effect_bent(const EffectPut *p); /* 1 if any line of it is pushed aside */
+int effect_bend(const EffectPut *p, int line, int *smooth);
 int effect_list(const Game *g, int effect, double t, EffectPut out[EFFECT_PUTS]);
 #endif

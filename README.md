@@ -77,10 +77,10 @@ The council story before a new hero can have painted pictures in the same way: a
 `council.bmp`, `hall.bmp`, `arrive.bmp`, `offer.bmp`, `oath.bmp`, `khail.bmp` and `jairus.bmp`. They are used when all seven and the
 portraits are there; otherwise the original's pictures are shown. Classic always shows the original's.
 
-The stone panel, what the hero carries and wears, and climbing and falling can be painted too: a `pictures` folder beside the
-program with 32-bit BMPs named `NUMBER-FRAME.bmp` after the original's pictures, 8 pixels to one of the original's. The panel
-is painted once its wall, `3-0.bmp`, is there; single pictures that are missing show the original's. Classic always shows the
-original's. No pictures come with this project.
+The stone panel, what the hero carries and wears, climbing and falling, the other framed story pictures and the endings can be
+painted too: a `pictures` folder beside the program with 32-bit BMPs named `NUMBER-FRAME.bmp` after the original's pictures, 8
+pixels to one of the original's. The panel is painted once its wall, `3-0.bmp`, is there, and an ending once every picture in it
+is there; other single pictures that are missing show the original's. Classic always shows the original's. No pictures come with this project.
 `sheet.bmp` in the same folder, 1920 x 1200, is the frame, glass and arrows of Modern's hero sheet; without it the original's are drawn.
 
 Tests: `test_world <game folder>` plays the rules without a window, and

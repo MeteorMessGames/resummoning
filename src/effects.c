@@ -98,7 +98,7 @@ static void flash(Screen *s, Game *g, int kind, double t, int x, int y)
  * frame wanted, and the program stops there. Where the original did not wait at all, a frame takes AT_ONCE. */
 enum { PUTS = 12, EVER = 1 << 28 };
 #define AT_ONCE 0.5
-typedef enum { PLAIN, MIRROR = 1, WAVE = 2, GHOST = 4, ONE = 8 } How; /* WAVE: like smoke, ONE: only frame `phase` of the picture */
+typedef enum { PLAIN, MIRROR = 1, WAVE = 2, GHOST = 4, ONE = 8, SPLIT = 16 } How; /* WAVE: like smoke, ONE: only frame `phase` of the picture, SPLIT: every other line goes the other way */
 typedef struct { int pic, x, y, how, phase, left, right, top; } Put;
 typedef struct { double t, spent; int n, w; Put put[PUTS]; } Show;
 
@@ -385,16 +385,22 @@ static int wave(int pic, int r, int u)
     return u < 2 ? 0 : u < 4 ? u - 1 : u < 6 ? 3 : 8 - u;
 }
 
+/* How far line r of a bent picture is pushed aside. */
+static int sway(int how, int pic, int phase, int r)
+{
+    int u = (r + phase) & (how == GHOST ? 15 : 7);
+    if (how == WAVE) return wave(pic, r, u);
+    if (how != GHOST) return 0;
+    return r < 30 ? (u < 3 ? -1 : u >= 8 && u < 11) : (u < 3 ? 0 : u < 8 ? u - 2 : u < 11 ? 6 : 16 - u) - 3; /* the head sways less */
+}
+
 static void put_draw(Screen *s, Game *g, const Put *q, int x, int y)
 {
     const Image *im = game_image(g, g->art_effect + q->pic);
     int one = q->how == ONE && im;
     for (int r = 0; im && r < (one ? im->h : lines(im)); r++) {
-        int by = 0, u = (r + q->phase) & (q->how == GHOST ? 15 : 7);
-        if (q->how == GHOST) { /* the head sways less than the rest */
-            if (r < q->top) continue;
-            by = r < 30 ? (u < 3 ? -1 : u >= 8 && u < 11) : (u < 3 ? 0 : u < 8 ? u - 2 : u < 11 ? 6 : 16 - u) - 3;
-        } else if (q->how == WAVE) by = wave(q->pic, r, u);
+        int by = sway(q->how, q->pic, q->phase, r);
+        if (q->how == GHOST && r < q->top) continue;
         for (int c = 0; c < im->w; c++) {
             int p = pixel(im, c, one ? q->phase * im->h + r : r), at = q->x + by + (q->how == MIRROR ? im->w - 1 - c : c);
             if (p != CLEAR && at >= q->left && at < q->right) dot(s, x + at, y + q->y + r, p);
@@ -465,20 +471,46 @@ void effect_draw(Screen *s, Game *g, int effect, double t, int x, int y)
     }
 }
 
+/* The seals, as seals() draws them. The crack goes out in four frames; half the wall's lines slide left and half right. */
+static int seals_list(const Game *g, double t, EffectPut out[EFFECT_PUTS])
+{
+    int step = (int)(t / CRACK_STEP), tick = (int)t, n = 0, w = acts[EFFECT_SEALS].w, e = g->art_effect;
+    out[n++] = (EffectPut){ .id = e + PIC_HALL, .x = -4, .right = w };
+    out[n++] = (EffectPut){ .id = e + PIC_HALL, .x = 36, .mirror = 1, .right = w };
+    out[n++] = (EffectPut){ .id = e + PIC_WALL, .x = 12, .y = 4, .left = 12, .right = 60, .how = SPLIT, .phase = t < SLIDE_AT ? 0 : (int)((t - SLIDE_AT) * SLIDE_STEPS / SLIDE) };
+    if (step < CRACK_STEPS - 1) out[n++] = (EffectPut){ .id = e + PIC_CRACK, .frame = step < 15 ? 0 : step - 14, .x = 8, .y = 60, .right = w, .dark = step < 7 };
+    else out[n++] = (EffectPut){ .id = e + PIC_RING, .x = 8, .y = 60, .right = w };
+    int beat = t < CRACK_STEPS * CRACK_STEP ? CRACK_STEP : 9;
+    if (tick % beat == 0) {
+        int right = (tick / beat * 7919 >> 3) & 1;
+        out[n++] = (EffectPut){ .id = e + PIC_TORCH, .x = right ? 62 : 2, .y = 3, .mirror = right, .right = w };
+    }
+    return n;
+}
+
+int effect_bent(const EffectPut *p) { return p->how == WAVE || p->how == GHOST || p->how == SPLIT; }
+
+int effect_bend(const EffectPut *p, int line, int *smooth)
+{
+    *smooth = p->how == WAVE || p->how == GHOST;
+    return p->how == SPLIT ? (line & 1 ? p->phase : -p->phase) : sway(p->how, p->pic, p->phase, line);
+}
+
 int effect_list(const Game *g, int effect, double t, EffectPut out[EFFECT_PUTS])
 {
-    if (!effect_known(effect) || effect == EFFECT_SEALS) return 0;
+    if (!effect_known(effect)) return 0;
+    if (effect == EFFECT_SEALS) return seals_list(g, t, out);
     int w = acts[effect].w;
     if (effect == EFFECT_FALL) {
-        out[0] = (EffectPut){ g->art_effect + PIC_FALL + (int)(t / 5) % 3, 0, 0, 0, 0, w };
+        out[0] = (EffectPut){ .id = g->art_effect + PIC_FALL + (int)(t / 5) % 3, .right = w };
         return 1;
     }
     Show p = { t, 0, 0, w, { { 0 } } };
     acts[effect].play(&p);
     for (int i = 0; i < p.n; i++) {
         const Put *q = &p.put[i];
-        if (q->how != PLAIN && q->how != MIRROR) return 0; /* smoke and ghosts are bent line by line */
-        out[i] = (EffectPut){ g->art_effect + q->pic, q->x, q->y, q->how == MIRROR, q->left, q->right };
+        out[i] = (EffectPut){ .id = g->art_effect + q->pic, .frame = q->how == ONE ? q->phase : 0, .x = q->x, .y = q->y, .mirror = q->how == MIRROR, .left = q->left, .right = q->right,
+                              .top = q->top, .pic = q->pic, .how = q->how, .phase = q->phase };
     }
     return p.n;
 }

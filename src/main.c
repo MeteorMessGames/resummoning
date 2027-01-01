@@ -75,7 +75,7 @@ typedef struct {
     int menu_open, menu_at;
     Create create;                        /* a new hero is being made: the game waits */
     Ending film;                          /* an ending is on: the game waits */
-    int filming;
+    int filming, film_painted;            /* film_painted: 0 not looked yet, 2 it has painted pictures, -1 it has not */
     int creating, no_game;                /* no_game: there is nothing to go back to or save yet */
     int asking;                           /* Classic: "Start a new game (Y/N) ?" is up, in place of the menu */
     char folder[1024];                    /* the player's copy of the game */
@@ -1587,8 +1587,9 @@ static void paint_forget(App *a)
     a->paints = 0;
 }
 
-/* A picture to be shown with each of the original's pixels `scale` wide. NULL if there is none at all. */
-static const Paint *paint_get(App *a, int id, int frame, float scale)
+/* A picture to be shown with each of the original's pixels `scale` wide and `high` times as high. NULL if there is none at all.
+ * own_w, own_h: its size, when that is not RESOURCE's. */
+static const Paint *paint_find(App *a, int id, int frame, float scale, int own_w, int own_h, float high)
 {
     for (int i = 0; i < a->paints; i++)
         if (a->paint[i].id == id && a->paint[i].frame == frame) {
@@ -1606,12 +1607,12 @@ static const Paint *paint_get(App *a, int id, int frame, float scale)
     const Image vines = { .frames = 1, .w = frame / 1000, .h = frame % 1000 }, *im = id == VINES ? &vines : game_image(&a->game, id);
     Paint *p = &a->paint[a->paints];
     if (!im) return NULL;
-    *p = (Paint){ .id = id, .frame = frame, .w = im->w, .h = im->h == 1 ? im->frames : im->h, .scale = scale };
+    *p = (Paint){ .id = id, .frame = frame, .w = own_w ? own_w : im->w, .h = own_h ? own_h : im->h == 1 ? im->frames : im->h, .scale = scale };
     int face = id - a->game.art_portrait;
     SDL_Surface *s = face >= 0 && face < FACES ? paint_load("portraits", face, -1) : paint_load("pictures", id, frame);
     p->painted = s != NULL;
-    if (s) s = paint_shrink(s, (int)(p->w * scale + 0.5f), (int)(p->h * scale + 0.5f));
-    else if (id != VINES && (im->h == 1 || frame < im->frames)) {
+    if (s) s = paint_shrink(s, (int)(p->w * scale + 0.5f), (int)(p->h * scale * high + 0.5f));
+    else if (id != VINES && !own_w && (im->h == 1 || frame < im->frames)) {
         s = SDL_CreateRGBSurfaceWithFormat(0, p->w, p->h, 32, SDL_PIXELFORMAT_ARGB8888);
         for (int i = 0; s && i < p->w * p->h; i++) {
             int v = im->pixels[(im->h == 1 ? 0 : frame * p->w * p->h) + i];
@@ -1627,6 +1628,8 @@ static const Paint *paint_get(App *a, int id, int frame, float scale)
     SDL_SetTextureScaleMode(p->t, p->painted ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
     return p;
 }
+
+static const Paint *paint_get(App *a, int id, int frame, float scale) { return paint_find(a, id, frame, scale, 0, 0, 1); }
 
 /* Rows from to to of a picture whose top left corner is at (x, y) on the window. flip: mirrored. solid: 255 wholly. black: only its shadow. */
 static void paint_put(App *a, int id, int frame, float x, float y, float k, int from, int to, int flip, int solid, int black)
@@ -1644,6 +1647,28 @@ static void paint_put(App *a, int id, int frame, float x, float y, float k, int 
     SDL_RenderCopyExF(a->ren, p->t, &part, &on, 0, NULL, flip ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
 }
 
+/* A picture of an effect whose lines are pushed aside, each on its own: smoke, a ghost, a wall that parts. */
+static void paint_bend(App *a, const EffectPut *q, float x, float y, float k)
+{
+    const Paint *p = paint_get(a, q->id, q->frame, k);
+    int w, h, smooth;
+    if (!p) return;
+    SDL_QueryTexture(p->t, NULL, NULL, &w, &h);
+    SDL_SetTextureAlphaMod(p->t, 255);
+    SDL_SetTextureColorMod(p->t, 255, 255, 255);
+    for (int v = 0; v < h; v++) {
+        double at = (v + 0.5) * p->h / h, by;
+        if (at < q->top) continue;
+        by = effect_bend(q, (int)at, &smooth);
+        if (smooth) { /* between the middles of two lines */
+            int up = (int)floor(at - 0.5), low = up + 1 < p->h ? up + 1 : up;
+            double one = effect_bend(q, up < 0 ? 0 : up, &smooth), two = effect_bend(q, low, &smooth);
+            by = one + (two - one) * (at - 0.5 - up);
+        }
+        SDL_RenderCopyF(a->ren, p->t, &(SDL_Rect){ 0, v, w, 1 }, &(SDL_FRect){ x + (float)floor(by * k + 0.5), y + (float)v, (float)w, 1 });
+    }
+}
+
 /* The effect going on, from painted pictures; or nothing when one of them is missing. */
 static void draw_effect(App *a, SDL_Rect to)
 {
@@ -1653,7 +1678,7 @@ static void draw_effect(App *a, SDL_Rect to)
     if (!n) return;
     effect_framed(a->effect, &w, &h);
     const Paint *p = paint_get(a, VINES, (w + 16) * 1000 + h + 16, k);
-    for (int i = 0; i < n && p; i++) { p = paint_get(a, put[i].id, 0, k); if (p && !p->painted) p = NULL; }
+    for (int i = 0; i < n && p; i++) { p = paint_get(a, put[i].id, put[i].frame, k); if (p && !p->painted) p = NULL; }
     if (!p) return;
     SDL_Rect in = { (int)x, (int)y, (int)(w * k), (int)(h * k) };
     SDL_SetRenderDrawColor(a->ren, 0, 0, 0, 255);
@@ -1661,7 +1686,8 @@ static void draw_effect(App *a, SDL_Rect to)
     for (int i = 0; i < n; i++) {
         int left = put[i].left < 0 ? 0 : put[i].left, right = put[i].right > w ? w : put[i].right;
         SDL_RenderSetClipRect(a->ren, &(SDL_Rect){ in.x + (int)(left * k), in.y, (int)((right - left) * k), in.h });
-        paint_put(a, put[i].id, 0, x + put[i].x * k, y + put[i].y * k, k, 0, 1000, put[i].mirror, 255, 0);
+        if (effect_bent(&put[i])) paint_bend(a, &put[i], x + put[i].x * k, y + put[i].y * k, k);
+        else paint_put(a, put[i].id, put[i].frame, x + put[i].x * k, y + put[i].y * k, k, 0, 1000, put[i].mirror, 255, put[i].dark);
     }
     SDL_RenderSetClipRect(a->ren, NULL);
     paint_put(a, VINES, (w + 16) * 1000 + h + 16, x - 8 * k, y - 8 * k, k, 0, 1000, 0, 255, 0);
@@ -3109,6 +3135,7 @@ static void film_start(App *a)
     if (ending_open(&a->film, &a->game, which, a->classic)) a->film.which = which; /* no memory for it: go straight on */
     a->film.over = !a->film.frames;
     a->filming = 1;
+    a->film_painted = 0;
     a->path_len = 0;
     a->fire = a->throwing = 0;
     a->target = a->drag = -1;
@@ -3144,6 +3171,60 @@ static void film_key(App *a, SDL_Keysym k)
     else ending_skip(&a->film);
 }
 
+static const Paint *film_paint(App *a, const EndShow *p, float k, float high)
+{
+    const Paint *q = paint_find(a, p->id == ENDING_FRAME ? VINES : p->id, p->frame, k, p->full_w, p->full_h, high);
+    return q && q->painted ? q : NULL;
+}
+
+/* Modern's endings are painted when every picture in them is. */
+static void film_look(App *a, float k, float high)
+{
+    Ending *e = &a->film;
+    int was = e->at;
+    EndShow p[ENDING_SHOWS];
+    EndLight light;
+    a->film_painted = 1;
+    for (e->at = 0; e->at < e->frames && a->film_painted; e->at++) {
+        int n = ending_list(e, p, &light);
+        free(light.credit);
+        for (int i = 0; i < n && a->film_painted; i++) a->film_painted = film_paint(a, &p[i], k, high) != NULL;
+    }
+    e->at = was;
+}
+
+static int draw_film_painted(App *a, SDL_Rect to)
+{
+    const float k = to.w / (float)TALL_W, high = to.h / (float)ending_height(&a->film) / k;
+    EndShow p[ENDING_SHOWS];
+    EndLight light;
+    if (a->classic || !a->film.frames) return 0;
+    if (!a->film_painted) film_look(a, k, high);
+    if (a->film_painted == 1) a->film_painted = 2; /* seen to be so */
+    if (a->film_painted != 2) { a->film_painted = -1; return 0; }
+    int n = ending_list(&a->film, p, &light);
+    SDL_RenderSetClipRect(a->ren, &to);
+    for (int i = 0; i < n; i++) {
+        const Paint *q = film_paint(a, &p[i], k, high);
+        Uint8 on = (Uint8)(p[i].share * 255 / 8);
+        if (!q) continue;
+        SDL_SetTextureAlphaMod(q->t, (Uint8)p[i].solid);
+        SDL_SetTextureColorMod(q->t, p[i].green ? 0 : on, on, on);
+        SDL_RenderCopyExF(a->ren, q->t, NULL, &(SDL_FRect){ to.x + p[i].x * k, to.y + p[i].y * k * high, p[i].w * k, p[i].h * k * high }, 0, NULL, p[i].mirror ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
+    }
+    if (light.say) story_words(a, to, light.say, 1, 0, 8, 168, 304);
+    if (light.credit) story_words(a, to, light.credit, 1, 0, 8, 181, 304);
+    free(light.credit);
+    if (light.part) {
+        SDL_SetRenderDrawBlendMode(a->ren, SDL_BLENDMODE_BLEND);
+        SDL_SetRenderDrawColor(a->ren, light.rgb[0], light.rgb[1], light.rgb[2], (Uint8)light.part);
+        SDL_RenderFillRect(a->ren, &to);
+        SDL_SetRenderDrawBlendMode(a->ren, SDL_BLENDMODE_NONE);
+    }
+    SDL_RenderSetClipRect(a->ren, NULL);
+    return 1;
+}
+
 static void draw_film(App *a)
 {
     uint8_t palette[768];
@@ -3157,6 +3238,7 @@ static void draw_film(App *a)
     SDL_GetRendererOutputSize(a->ren, &w, &h);
     const SDL_Rect round[4] = { { 0, 0, to.x, h }, { to.x + to.w, 0, w - to.x - to.w, h }, { 0, 0, w, to.y }, { 0, to.y + to.h, w, h - to.y - to.h } };
     for (int i = 0; i < 4; i++) if (round[i].w > 0 && round[i].h > 0) SDL_RenderFillRect(a->ren, &round[i]);
+    if (draw_film_painted(a, to)) return;
     tall_show(a, s, palette);
 }
 
