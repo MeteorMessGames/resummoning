@@ -121,13 +121,16 @@ typedef struct {
     Screen scr, plate;
     int plate_size;
     Fine *fine;                           /* what goes on the plate smoothly */
-    int fines, fine_room, fine_scale;     /* size the smooth pictures and letters below were made for */
+    int fines, fine_room;
+    float fine_scale;                     /* size the smooth pictures and letters below were made for */
     int letter_w, letter_h;
     Ink *letter[128];
     SDL_Surface *painted[FACES];          /* the player's painted portraits, as they are needed */
     uint8_t paint_tried[FACES];
     float letter_k;                       /* the size the letters were drawn for */
     SDL_Texture *story[STORIES];          /* the player's painted pictures of the council story */
+    SDL_Texture *sheet;                   /* and of Modern's sheet: its frame, its glass and the arrows */
+    Look look;
     int story_tried;
     uint8_t *under;                       /* the last view, for effects to go over */
 } App;
@@ -1394,16 +1397,18 @@ typedef struct { uint32_t *px; int w, h; } Canvas;
 static void fine_dot(const Canvas *c, int x, int y, uint32_t colour, int much)
 {
     if (x < 0 || y < 0 || x >= c->w || y >= c->h || much <= 0) return;
-    uint32_t *p = c->px + (size_t)y * c->w + x, old = *p, out = old & 0xFF000000u;
+    uint32_t *p = c->px + (size_t)y * c->w + x, old = *p;
+    int all = much + (int)(old >> 24) * (255 - much) / 255; /* what is under it may be see-through */
+    uint32_t out = (uint32_t)all << 24;
     for (int i = 0; i < 24; i += 8) {
         int from = old >> i & 255, to = colour >> i & 255;
-        out |= (uint32_t)(from + (to - from) * much / 255) << i;
+        out |= (uint32_t)(from + (to - from) * much / all) << i;
     }
     *p = out;
 }
 
 /* A line of lettering, k of the canvas's pixels to a unit. edge: the dark round the letters, drawn for all of them before any ink */
-static void fine_line(App *a, const Canvas *c, const char *t, float k, float x0, float y0, int grey, int edge)
+static void fine_line(App *a, const Canvas *c, const char *t, float k, float x0, float y0, int tint, int edge)
 {
     if (k != a->letter_k) { fine_forget(a); a->letter_k = k; }
     for (; *t; x0 += letter_wide((unsigned char)*t) * k, t++) {
@@ -1414,7 +1419,7 @@ static void fine_line(App *a, const Canvas *c, const char *t, float k, float x0,
         int left = (int)floorf(x0 - LETTER_LEFT * k + 0.5f), top = (int)floorf(y0 - k + 0.5f);
         for (int y = 0; y < a->letter_h; y++) {
             int down = y * 255 / a->letter_h, v = 190 - down / 5;
-            uint32_t ink = grey ? (uint32_t)(v << 16 | v << 8 | v) : (uint32_t)((255 - down / 10) << 16 | (232 - down / 4) << 8 | (120 - down / 2 < 0 ? 0 : 120 - down / 2));
+            uint32_t ink = tint == TINT_GREY ? (uint32_t)(v << 16 | v << 8 | v) : tint == TINT_RED ? (uint32_t)((250 - down / 8) << 16 | (90 - down / 5) << 8 | (80 - down / 5)) : (uint32_t)((255 - down / 10) << 16 | (232 - down / 4) << 8 | (120 - down / 2 < 0 ? 0 : 120 - down / 2));
             for (int x = 0; x < a->letter_w; x++) {
                 Ink i = a->letter[n][y * a->letter_w + x];
                 fine_dot(c, left + x, top + y, edge ? 0x1C1004 : ink, edge ? i.edge * 4 / 5 : i.ink);
@@ -1425,16 +1430,18 @@ static void fine_line(App *a, const Canvas *c, const char *t, float k, float x0,
 
 static void fine_words(App *a, const Canvas *c, const Fine *f, int edge)
 {
-    fine_line(a, c, f->words, a->fine_scale * LETTER_SIZE, (float)f->x * a->fine_scale, (float)f->y * a->fine_scale, f->tint == TINT_GREY, edge);
+    float w = 0;
+    if (f->h) for (const char *t = f->words; *t; t++) w += letter_wide((unsigned char)*t) * LETTER_SIZE; /* x is where it ends */
+    fine_line(a, c, f->words, a->fine_scale * LETTER_SIZE, (f->x - w) * a->fine_scale, (float)f->y * a->fine_scale, f->tint, edge);
 }
 
 static void fine_box(App *a, const Canvas *c, const Fine *f)
 {
     const uint8_t *p = a->game.palette + OUTLINE_BLUE * 3;
     uint32_t blue = (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
-    float k = (float)a->fine_scale, r = 3 * k, mx = (f->x + f->w / 2.0f) * k, my = (f->y + f->h / 2.0f) * k, hw = (f->w - 1) * k / 2 - r, hh = (f->h - 1) * k / 2 - r;
-    for (int y = f->y * (int)k; y < (f->y + f->h) * (int)k; y++)
-        for (int x = f->x * (int)k; x < (f->x + f->w) * (int)k; x++) {
+    float k = a->fine_scale, r = 3 * k, mx = (f->x + f->w / 2.0f) * k, my = (f->y + f->h / 2.0f) * k, hw = (f->w - 1) * k / 2 - r, hh = (f->h - 1) * k / 2 - r;
+    for (int y = (int)(f->y * k); y < (f->y + f->h) * k; y++)
+        for (int x = (int)(f->x * k); x < (f->x + f->w) * k; x++) {
             float dx = fabsf(x + 0.5f - mx) - hw, dy = fabsf(y + 0.5f - my) - hh;
             float d = (dx > 0 && dy > 0 ? sqrtf(dx * dx + dy * dy) : dx > dy ? dx : dy) - r, v = k * 0.4f + 0.5f - fabsf(d);
             fine_dot(c, x, y, blue, v <= 0 ? 0 : v >= 1 ? 255 : (int)(v * 255));
@@ -1461,7 +1468,7 @@ static SDL_Surface *painted(App *a, int face)
 static void fine_face(App *a, const Canvas *c, const Fine *f)
 {
     const SDL_Surface *im = painted(a, f->w);
-    int n = FACE_SIDE * a->fine_scale;
+    int n = (int)(FACE_SIDE * a->fine_scale + 0.5f), left = (int)(f->x * a->fine_scale + 0.5f), top = (int)(f->y * a->fine_scale + 0.5f);
     if (!im) return;
     for (int y = 0; y < n; y++)
         for (int x = 0; x < n; x++) {
@@ -1473,9 +1480,36 @@ static void fine_face(App *a, const Canvas *c, const Fine *f)
                     for (int i = 0; i < 3; i++) sum[i] += (p >> (i * 8) & 255) * much;
                     all += much;
                 }
-            if (all) fine_dot(c, f->x * a->fine_scale + (f->h ? n - 1 - x : x), f->y * a->fine_scale + y,
+            if (all) fine_dot(c, left + (f->h ? n - 1 - x : x), top + y,
                               (uint32_t)(sum[2] / all << 16 | sum[1] / all << 8 | sum[0] / all), (int)(all * f->tint / (m * 255)));
         }
+}
+
+static void fine_all(App *a, const Canvas *c)
+{
+    for (int pass = 0; pass < 3; pass++)
+        for (int i = 0; i < a->fines; i++) {
+            const Fine *f = a->fine + i;
+            if (f->what == FINE_WORDS) { if (pass) fine_words(a, c, f, pass == 1); }
+            else if (!pass) { if (f->what == FINE_FACE) fine_face(a, c, f); else fine_box(a, c, f); }
+        }
+}
+
+/* Only the smooth things, over what is on the window already. to: where the whole plate goes, at any size. */
+static void fine_over(App *a, SDL_Rect to)
+{
+    Canvas c = { NULL, to.w, to.h };
+    SDL_Texture *t = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, c.w, c.h);
+    c.px = calloc((size_t)c.w * c.h, sizeof *c.px);
+    a->fine_scale = (float)to.w / a->plate.w;
+    if (t && c.px) {
+        fine_all(a, &c);
+        SDL_UpdateTexture(t, NULL, c.px, c.w * (int)sizeof *c.px);
+        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+        SDL_RenderCopy(a->ren, t, NULL, &to);
+    }
+    free(c.px);
+    if (t) SDL_DestroyTexture(t);
 }
 
 /* The plate with the smooth things on it, each of its pixels k x k on the window. */
@@ -1483,7 +1517,7 @@ static void fine_show(App *a, int x, int y, int k)
 {
     const Screen *s = &a->plate;
     int z = k < FINE_MAX ? k : FINE_MAX, pitch;
-    a->fine_scale = z;
+    a->fine_scale = (float)z;
     Canvas c = { NULL, s->w * z, s->h * z };
     void *to;
     SDL_Texture *t = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, c.w, c.h);
@@ -1495,12 +1529,7 @@ static void fine_show(App *a, int x, int y, int k)
                 const uint8_t *p = a->game.palette + v * 3;
                 c.px[r * c.w + i] = v == CLEAR ? 0 : 0xFF000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
             }
-        for (int pass = 0; pass < 3; pass++)
-            for (int i = 0; i < a->fines; i++) {
-                const Fine *f = a->fine + i;
-                if (f->what == FINE_WORDS) { if (pass) fine_words(a, &c, f, pass == 1); }
-                else if (!pass) { if (f->what == FINE_FACE) fine_face(a, &c, f); else fine_box(a, &c, f); }
-            }
+        fine_all(a, &c);
         if (SDL_LockTexture(t, NULL, &to, &pitch) == 0) {
             for (int r = 0; r < c.h; r++) memcpy((char *)to + r * pitch, c.px + r * c.w, sizeof *c.px * c.w);
             SDL_UnlockTexture(t);
@@ -2067,9 +2096,12 @@ static void draw_old(App *a)
 }
 
 /* The old game stays as it is until the new hero is ready. */
+static void look_ready(App *a);
+
 static void create_start(App *a)
 {
     if (create_open(&a->create, &a->game, &a->hud, a->classic, (uint32_t)time(NULL) ^ SDL_GetTicks())) { a->quit = 1; return; }
+    if (!a->classic) look_ready(a);
     a->creating = 1;
     a->path_len = 0;
     a->fire = a->throwing = 0;
@@ -2748,16 +2780,59 @@ static int draw_story(App *a)
     return 1;
 }
 
+/* ---- Modern's sheet: the same lettering, and the painted portrait in a painted frame ---- */
+
+static int look_wide(void *who, const char *t)
+{
+    float w = 0;
+    (void)who;
+    for (; *t; t++) w += letter_wide((unsigned char)*t);
+    return (int)ceilf(w * LETTER_SIZE);
+}
+
+static void look_words(void *who, int x, int y, const char *t, int tint, int ends)
+{
+    Fine f = { .what = FINE_WORDS, .x = x, .y = y, .h = ends, .tint = tint };
+    snprintf(f.words, sizeof f.words, "%s", t);
+    fine_add(who, f);
+}
+
+static void look_outline(void *who, int x, int y, int w, int h) { fine_add(who, (Fine){ .what = FINE_BOX, .x = x, .y = y, .w = w, .h = h }); }
+
+static int look_face(void *who, int face, int x, int y)
+{
+    if (!painted(who, face)) return 0;
+    fine_add(who, (Fine){ .what = FINE_FACE, .x = x, .y = y, .w = face, .tint = 255 });
+    return 1;
+}
+
+/* story/sheet.bmp beside the program, or the original's frame is shown. */
+static void look_ready(App *a)
+{
+    char path[1100], *base = SDL_GetBasePath();
+    snprintf(path, sizeof path, "%sstory/sheet.bmp", base ? base : "");
+    SDL_free(base);
+    SDL_Surface *in = a->sheet ? NULL : SDL_LoadBMP(path);
+    if (in) a->sheet = SDL_CreateTextureFromSurface(a->ren, in);
+    if (a->sheet) SDL_SetTextureScaleMode(a->sheet, SDL_ScaleModeLinear);
+    SDL_FreeSurface(in);
+    a->look = (Look){ .who = a, .bare = a->sheet != NULL, .wide = look_wide, .words = look_words, .outline = look_outline, .face = look_face };
+    a->create.look = &a->look;
+}
+
 static void draw_create(App *a)
 {
     uint8_t palette[768];
     Screen *s = plate(a, TALL_W, create_height(&a->create));
     if (a->quit) return;
+    a->fines = 0;
     create_draw(&a->create, s, palette);
     SDL_SetRenderDrawColor(a->ren, 0, 0, 0, 255);
     SDL_RenderClear(a->ren);
     if (create_telling(&a->create) && draw_story(a)) return;
+    if (a->fines && a->sheet) { SDL_Rect to = create_spot(a); SDL_RenderCopy(a->ren, a->sheet, NULL, &to); }
     tall_show(a, s, palette);
+    if (a->fines) fine_over(a, create_spot(a));
     if (create_telling(&a->create) == 1) {
         static const char *const keys[] = { "Space: go on", "Esc: skip the story" };
         SDL_Rect r = create_spot(a);
@@ -3086,10 +3161,7 @@ static void talk_text(App *a, Screen *s, int x, int y, const char *t, int tint)
 
 static int talk_wide(const App *a, const char *t)
 {
-    float w = 0;
-    if (a->classic) return hud_text_width(&a->hud, t);
-    for (; *t; t++) w += letter_wide((unsigned char)*t);
-    return (int)ceilf(w * LETTER_SIZE);
+    return a->classic ? hud_text_width(&a->hud, t) : look_wide(NULL, t);
 }
 
 static void talk_outline(App *a, Screen *s, int x, int y, int w, int h)
@@ -3892,6 +3964,7 @@ int main(int argc, char **argv)
     fine_forget(&a);
     for (int i = 0; i < FACES; i++) SDL_FreeSurface(a.painted[i]);
     for (int i = 0; i < STORIES; i++) if (a.story[i]) SDL_DestroyTexture(a.story[i]);
+    if (a.sheet) SDL_DestroyTexture(a.sheet);
     free(a.fine);
     image_free(&a.big);
     world_close(&a.world);

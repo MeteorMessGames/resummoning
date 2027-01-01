@@ -76,6 +76,7 @@ The original's portrait is used wherever one is missing. No portraits come with 
 The council story before a new hero can have painted pictures in the same way: a `story` folder beside the program with
 `council.bmp`, `hall.bmp`, `arrive.bmp`, `offer.bmp`, `oath.bmp`, `khail.bmp` and `jairus.bmp`. They are used when all seven and the
 portraits are there; otherwise the original's pictures are shown. Classic always shows the original's.
+`sheet.bmp` in the same folder, 1920 x 1200, is the frame, glass and arrows of Modern's hero sheet; without it the original's are drawn.
 
 Tests: `test_world <game folder>` plays the rules without a window, and
 `test_archive <game folder>` reads every picture and text.

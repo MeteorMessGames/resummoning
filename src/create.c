@@ -407,7 +407,22 @@ static int spent(const Create *c)
     return 1;
 }
 
-static void words(const Create *c, Screen *s, int x, int y, const char *t, int tint) { hud_text_tint(c->hud, s, x, y, t, tint); }
+static int wide(const Create *c, const char *t) { return c->look ? c->look->wide(c->look->who, t) : hud_text_width(c->hud, t); }
+
+static void words(const Create *c, Screen *s, int x, int y, const char *t, int tint)
+{
+    if (c->look) c->look->words(c->look->who, x, y, t, tint, 0);
+    else hud_text_tint(c->hud, s, x, y, t, tint);
+}
+
+/* Numbers in a column end at the same place. */
+static void figure(const Create *c, Screen *s, int x, int y, int n, int tint)
+{
+    char t[16];
+    snprintf(t, sizeof t, "%d", n);
+    if (c->look) c->look->words(c->look->who, x, y, t, tint, 1);
+    else words(c, s, x - wide(c, t), y, t, tint);
+}
 
 static void help(const Create *c, const char *out[2])
 {
@@ -442,17 +457,20 @@ static void draw_sheet(Create *c, Screen *s)
     char t[80];
     int r[4];
     const Person *p = &c->who;
-    frame_draw(s, g, 0, 0, 40, 25, 61);
-    frame_draw(s, g, 12, 12, 8, 8, 7);
-    fill(s, 20, 20, 48, 48, 0);
-    tall_lines(&c->pen, s, g->art_portrait + p->face, 20, 20, 1, 0);
-    draw_image(s, g, SHEET_ARROWS, 7, 9, 74);
-    draw_image(s, g, SHEET_ARROWS, 3, 63, 74);
+    if (c->look && c->look->bare) memset(s->px, CLEAR, (size_t)s->w * s->h);
+    else {
+        frame_draw(s, g, 0, 0, 40, 25, 61);
+        frame_draw(s, g, 12, 12, 8, 8, 7);
+        fill(s, 20, 20, 48, 48, 0);
+        draw_image(s, g, SHEET_ARROWS, 7, 9, 74);
+        draw_image(s, g, SHEET_ARROWS, 3, 63, 74);
+    }
+    if (!c->look || !c->look->face(c->look->who, p->face, 20, 20)) tall_lines(&c->pen, s, g->art_portrait + p->face, 20, 20, 1, 0);
     snprintf(t, sizeof t, "%d/%d", p->face + 1, g->face_count);
-    words(c, s, 44 - hud_text_width(c->hud, t) / 2, 78, t, TINT_GREY);
+    words(c, s, 44 - wide(c, t) / 2, 78, t, TINT_GREY);
     words(c, s, 90, 14, "Name", TINT_GREY);
     words(c, s, 126, 14, p->name, TINT_NONE);
-    if (c->at == I_NAME && c->blink < 0.5) fill(s, 127 + hud_text_width(c->hud, p->name), 13, 2, 8, OUTLINE_BLUE);
+    if (c->at == I_NAME && c->blink < 0.5) fill(s, 127 + wide(c, p->name), 13, 2, 8, OUTLINE_BLUE);
     words(c, s, 92, 27, "Magic", TINT_GREY);
     words(c, s, 184, 27, "Weapon", TINT_GREY);
     for (int i = 0; i < 4; i++) {
@@ -467,8 +485,7 @@ static void draw_sheet(Create *c, Screen *s)
     for (int i = 0; i < ATTRIBUTES; i++) {
         spot(I_POINTS + i, -1, r);
         words(c, s, r[0] + 3, r[1] + 2, label(c, i), TINT_NONE);
-        snprintf(t, sizeof t, "%d", p->attribute[i]);
-        words(c, s, 179 - hud_text_width(c->hud, t), r[1] + 2, t, TINT_NONE);
+        figure(c, s, 179, r[1] + 2, p->attribute[i], TINT_NONE);
         if (c->method != BY_POOL && c->method != BY_BOTH) continue;
         spot(I_POINTS + i, 0, r);
         words(c, s, r[0] + 4, r[1] + 2, "-", p->attribute[i] > c->least[i] ? TINT_NONE : TINT_GREY);
@@ -477,9 +494,8 @@ static void draw_sheet(Create *c, Screen *s)
     }
     const char *const total[3] = { label(c, LABEL_HITS), label(c, LABEL_SPELLS), "Points left:" };
     for (int i = 0; i < 2 + (c->method == BY_POOL || c->method == BY_BOTH); i++) {
-        snprintf(t, sizeof t, "%d", i == 0 ? hits(p) : i == 1 ? spells(p) : c->pool);
         words(c, s, 217, 92 + 11 * i, total[i], i == 2 && c->pool ? TINT_RED : TINT_NONE);
-        words(c, s, 306 - hud_text_width(c->hud, t), 92 + 11 * i, t, i == 2 && c->pool ? TINT_RED : TINT_NONE);
+        figure(c, s, 306, 92 + 11 * i, i == 0 ? hits(p) : i == 1 ? spells(p) : c->pool, i == 2 && c->pool ? TINT_RED : TINT_NONE);
     }
     const char *note[2];
     help(c, note);
@@ -488,14 +504,15 @@ static void draw_sheet(Create *c, Screen *s)
     static const char *const does[3] = { "Roll again", "Ready-made heroes", "Begin" };
     for (int i = 0; i < 3; i++) {
         spot(I_ROLL + i, -1, r);
-        words(c, s, r[0] + (r[2] - hud_text_width(c->hud, does[i])) / 2, r[1] + 1, does[i], i == 2 && !spent(c) ? TINT_GREY : TINT_NONE);
+        words(c, s, r[0] + (r[2] - wide(c, does[i])) / 2, r[1] + 1, does[i], i == 2 && !spent(c) ? TINT_GREY : TINT_NONE);
     }
     if (c->at == I_MAGIC) spot(I_MAGIC, p->magic, r);
     else if (c->at == I_WEAPON) spot(I_WEAPON, p->weapon, r);
     else if (c->at == I_WAY) spot(I_WAY, c->method < 0 ? 0 : c->method, r);
     else spot(c->at, -1, r);
     if (c->at == I_FACE) { r[0] -= 1; r[1] -= 1; r[2] += 2; r[3] += 2; }
-    frame_outline(s, r[0], r[1], r[2], r[3], OUTLINE_BLUE);
+    if (c->look) c->look->outline(c->look->who, r[0], r[1], r[2], r[3]);
+    else frame_outline(s, r[0], r[1], r[2], r[3], OUTLINE_BLUE);
 }
 
 /* ---- What the player does ---- */
@@ -654,7 +671,7 @@ void create_type(Create *c, const char *text)
         if (*text < ' ' || *text > '~' || strchr("*@%^!\\", *text) || (*text == ' ' && !n) || n + 1 >= sizeof c->who.name) continue; /* those mean something in what people say */
         c->who.name[n] = *text;
         c->who.name[n + 1] = 0;
-        if (sheet ? hud_text_width(c->hud, c->who.name) > 172 : tall_wide(&c->pen, c->who.name) >= 0xA5) c->who.name[n] = 0;
+        if (sheet ? wide(c, c->who.name) > 172 : tall_wide(&c->pen, c->who.name) >= 0xA5) c->who.name[n] = 0;
     }
 }
 

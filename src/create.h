@@ -24,9 +24,20 @@ enum { CREATE_GOING, CREATE_DONE, CREATE_LEFT, CREATE_RESTORE };
 enum { SHEET_H = 200 };
 enum { KEY_ENTER = 1, KEY_ESCAPE, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_BACK, KEY_NEXT, KEY_BEFORE };
 
+/* How Modern's sheet puts its things down, for a window that draws them sharper than the original's pixels. */
+typedef struct {
+    void *who;
+    int bare;                                                   /* the frame and the arrows are there already */
+    int (*wide)(void *who, const char *t);
+    void (*words)(void *who, int x, int y, const char *t, int tint, int ends); /* ends: x is where it ends */
+    void (*outline)(void *who, int x, int y, int w, int h);
+    int (*face)(void *who, int face, int x, int y);             /* 0: it has none, show the original's */
+} Look;
+
 typedef struct {
     Game *game;
     const Hud *hud;
+    const Look *look;           /* or NULL for the original's pixels */
     Tall pen;
     int classic, step, at;      /* at: the chosen line, or -1 */
     int fresh;                  /* the sheet was just opened: the letter that did it is not for the name */
