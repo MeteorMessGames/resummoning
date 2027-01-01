@@ -464,3 +464,21 @@ void effect_draw(Screen *s, Game *g, int effect, double t, int x, int y)
         for (int i = 0; i < p.n; i++) put_draw(s, g, &p.put[i], x, y);
     }
 }
+
+int effect_list(const Game *g, int effect, double t, EffectPut out[EFFECT_PUTS])
+{
+    if (!effect_known(effect) || effect == EFFECT_SEALS) return 0;
+    int w = acts[effect].w;
+    if (effect == EFFECT_FALL) {
+        out[0] = (EffectPut){ g->art_effect + PIC_FALL + (int)(t / 5) % 3, 0, 0, 0, 0, w };
+        return 1;
+    }
+    Show p = { t, 0, 0, w, { { 0 } } };
+    acts[effect].play(&p);
+    for (int i = 0; i < p.n; i++) {
+        const Put *q = &p.put[i];
+        if (q->how != PLAIN && q->how != MIRROR) return 0; /* smoke and ghosts are bent line by line */
+        out[i] = (EffectPut){ g->art_effect + q->pic, q->x, q->y, q->how == MIRROR, q->left, q->right };
+    }
+    return p.n;
+}

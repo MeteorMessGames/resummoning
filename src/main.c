@@ -38,9 +38,13 @@ typedef struct { int16_t x, y, from_x, from_y; float left, len; uint8_t frame, f
 enum { QUICK = 4 };
 
 /* Something to draw smoothly on a plate, in the plate's pixels. */
-enum { FINE_WORDS, FINE_BOX, FINE_FACE, FINE_MAX = 8 };
+enum { FINE_WORDS, FINE_BOX, FINE_FACE, FINE_MOUSE, FINE_SHIFT, FINE_MAX = 8 };
 enum { FACES = 90, FACE_SIDE = 48, STORIES = 7 };
 typedef struct { int what, x, y, w, h, tint; char words[128]; } Fine;
+
+/* The player's painted pictures, pictures/NUMBER-FRAME.bmp beside the program, by RESOURCE number; or the original's, when there is none. */
+typedef struct { int id, frame, w, h, painted; float scale; SDL_Texture *t; } Paint;
+enum { HANDS_OF_LETTERS = 4, VINES = 20000 /* not in RESOURCE: pictures/20000-WIDTHxHEIGHT as frame WIDTH * 1000 + HEIGHT, a vine frame */ };
 
 typedef struct {
     Game game;
@@ -123,11 +127,15 @@ typedef struct {
     Fine *fine;                           /* what goes on the plate smoothly */
     int fines, fine_room;
     float fine_scale;                     /* size the smooth pictures and letters below were made for */
-    int letter_w, letter_h;
-    Ink *letter[128];
+    struct { float k; int w, h; unsigned used; Ink *ink[128]; } letters[HANDS_OF_LETTERS]; /* as drawn for a few sizes */
+    unsigned letter_turn;
+    Paint *paint;
+    int paints, paint_room, panel_look;   /* panel_look: 1 there are painted pictures for the panel, -1 there are not */
+    SDL_Texture *panel_words;             /* the panel's lettering, and what it was made from */
+    Fine *panel_fine;
+    int panel_fines, panel_words_w, panel_words_h;
     SDL_Surface *painted[FACES];          /* the player's painted portraits, as they are needed */
     uint8_t paint_tried[FACES];
-    float letter_k;                       /* the size the letters were drawn for */
     SDL_Texture *story[STORIES];          /* the player's painted pictures of the council story */
     SDL_Texture *sheet;                   /* and of Modern's sheet: its frame, its glass and the arrows */
     Look look;
@@ -1377,7 +1385,10 @@ static void plate_show(App *a, int x, int y, int k)
 
 static void fine_forget(App *a)
 {
-    for (int i = 0; i < 128; i++) { free(a->letter[i]); a->letter[i] = NULL; }
+    for (int k = 0; k < HANDS_OF_LETTERS; k++) {
+        for (int i = 0; i < 128; i++) free(a->letters[k].ink[i]);
+        memset(&a->letters[k], 0, sizeof a->letters[k]);
+    }
 }
 
 static void fine_add(App *a, Fine f)
@@ -1410,18 +1421,28 @@ static void fine_dot(const Canvas *c, int x, int y, uint32_t colour, int much)
 /* A line of lettering, k of the canvas's pixels to a unit. edge: the dark round the letters, drawn for all of them before any ink */
 static void fine_line(App *a, const Canvas *c, const char *t, float k, float x0, float y0, int tint, int edge)
 {
-    if (k != a->letter_k) { fine_forget(a); a->letter_k = k; }
+    int at = 0;
+    for (int i = 0; i < HANDS_OF_LETTERS; i++) {
+        if (a->letters[i].k == k) { at = i; break; }
+        if (a->letters[i].used < a->letters[at].used) at = i;
+    }
+    if (a->letters[at].k != k) { /* the size not used for longest makes room */
+        for (int i = 0; i < 128; i++) { free(a->letters[at].ink[i]); a->letters[at].ink[i] = NULL; }
+        a->letters[at].k = k;
+    }
+    a->letters[at].used = ++a->letter_turn;
+    Ink **letter = a->letters[at].ink;
     for (; *t; x0 += letter_wide((unsigned char)*t) * k, t++) {
         int n = (unsigned char)*t < 128 ? *t : '?';
         if (n == ' ') continue;
-        if (!a->letter[n]) a->letter[n] = letter_draw(n, k, &a->letter_w, &a->letter_h);
-        if (!a->letter[n]) continue;
+        if (!letter[n]) letter[n] = letter_draw(n, k, &a->letters[at].w, &a->letters[at].h);
+        if (!letter[n]) continue;
         int left = (int)floorf(x0 - LETTER_LEFT * k + 0.5f), top = (int)floorf(y0 - k + 0.5f);
-        for (int y = 0; y < a->letter_h; y++) {
-            int down = y * 255 / a->letter_h, v = 190 - down / 5;
-            uint32_t ink = tint == TINT_GREY ? (uint32_t)(v << 16 | v << 8 | v) : tint == TINT_RED ? (uint32_t)((250 - down / 8) << 16 | (90 - down / 5) << 8 | (80 - down / 5)) : (uint32_t)((255 - down / 10) << 16 | (232 - down / 4) << 8 | (120 - down / 2 < 0 ? 0 : 120 - down / 2));
-            for (int x = 0; x < a->letter_w; x++) {
-                Ink i = a->letter[n][y * a->letter_w + x];
+        for (int y = 0; y < a->letters[at].h; y++) {
+            int down = y * 255 / a->letters[at].h, v = 190 - down / 5;
+            uint32_t ink = tint == TINT_GREY ? (uint32_t)(v << 16 | v << 8 | v) : tint == TINT_BLUE ? (uint32_t)((150 - down / 4) << 16 | (215 - down / 5) << 8 | 255) : tint == TINT_RED ? (uint32_t)((250 - down / 8) << 16 | (90 - down / 5) << 8 | (80 - down / 5)) : (uint32_t)((255 - down / 10) << 16 | (232 - down / 4) << 8 | (120 - down / 2 < 0 ? 0 : 120 - down / 2));
+            for (int x = 0; x < a->letters[at].w; x++) {
+                Ink i = letter[n][y * a->letters[at].w + x];
                 fine_dot(c, left + x, top + y, edge ? 0x1C1004 : ink, edge ? i.edge * 4 / 5 : i.ink);
             }
         }
@@ -1485,14 +1506,176 @@ static void fine_face(App *a, const Canvas *c, const Fine *f)
         }
 }
 
+/* How much of a unit square shape is at (x, y): a rounded box with its middle at (mx, my). Below 0 is inside. */
+static float round_box(float x, float y, float mx, float my, float hw, float hh, float r)
+{
+    float dx = fabsf(x - mx) - hw + r, dy = fabsf(y - my) - hh + r;
+    return (dx > 0 && dy > 0 ? hypotf(dx, dy) : dx > dy ? dx : dy) - r;
+}
+
+/* A mouse of 7 x 8 with button f->tint lit (0 left, 1 middle, 2 right), or an arrow for Shift. */
+static void fine_mark(App *a, const Canvas *c, const Fine *f)
+{
+    float k = a->fine_scale;
+    for (int py = (int)((f->y - 1) * k); py < (f->y + 10) * k; py++)
+        for (int px = (int)((f->x - 1) * k); px < (f->x + 9) * k; px++) {
+            float x = (px + 0.5f) / k - f->x, y = (py + 0.5f) / k - f->y, d;
+            uint32_t ink = 0xF0D070;
+            if (f->what == FINE_SHIFT) {
+                float head = fmaxf((fabsf(x - 3.5f) - y) * 0.707f, y - 4), stem = round_box(x, y, 3.5f, 5.5f, 1.3f, 2, 0.2f);
+                d = head < stem ? head : stem;
+            } else {
+                d = round_box(x, y, 3.5f, 4, 3.3f, 4, 2);
+                if (d < -0.8f) {
+                    int part = x < 2.6f ? 0 : x > 4.4f ? 2 : 1;
+                    ink = y < 3.7f && part == f->tint ? 0xE03020 : y > 3.7f && y < 4.3f ? 0x1C1004 : 0x6A6A70;
+                }
+            }
+            float all = 0.5f - (d - 0.9f) * k, in = 0.5f - d * k;
+            fine_dot(c, px, py, 0x1C1004, all <= 0 ? 0 : all >= 1 ? 255 : (int)(all * 255));
+            fine_dot(c, px, py, ink, in <= 0 ? 0 : in >= 1 ? 255 : (int)(in * 255));
+        }
+}
+
 static void fine_all(App *a, const Canvas *c)
 {
     for (int pass = 0; pass < 3; pass++)
         for (int i = 0; i < a->fines; i++) {
             const Fine *f = a->fine + i;
             if (f->what == FINE_WORDS) { if (pass) fine_words(a, c, f, pass == 1); }
-            else if (!pass) { if (f->what == FINE_FACE) fine_face(a, c, f); else fine_box(a, c, f); }
+            else if (!pass) { if (f->what == FINE_FACE) fine_face(a, c, f); else if (f->what == FINE_BOX) fine_box(a, c, f); else fine_mark(a, c, f); }
         }
+}
+
+/* ---- Painted pictures, for Modern ---- */
+
+static SDL_Surface *paint_load(const char *folder, int id, int frame)
+{
+    char name[1100], *base = SDL_GetBasePath();
+    snprintf(name, sizeof name, frame < 0 ? "%s%s/%02d.bmp" : "%s%s/%d-%d.bmp", base ? base : "", folder, id, frame);
+    SDL_free(base);
+    SDL_Surface *in = SDL_LoadBMP(name), *out = in ? SDL_ConvertSurfaceFormat(in, SDL_PIXELFORMAT_ARGB8888, 0) : NULL;
+    SDL_FreeSurface(in);
+    return out;
+}
+
+/* Smaller, each new pixel the mean of those it covers. */
+static SDL_Surface *paint_shrink(SDL_Surface *in, int w, int h)
+{
+    SDL_Surface *out = w < in->w && h < in->h ? SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888) : NULL;
+    if (!out) return in;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            double sum[3] = { 0 }, all = 0, m = 0, top = (double)y * in->h / h, low = (double)(y + 1) * in->h / h, left = (double)x * in->w / w, right = (double)(x + 1) * in->w / w;
+            for (int v = (int)top; v < low && v < in->h; v++)
+                for (int u = (int)left; u < right && u < in->w; u++) {
+                    double part = (fmin(v + 1, low) - fmax(v, top)) * (fmin(u + 1, right) - fmax(u, left));
+                    uint32_t p = ((const uint32_t *)((const char *)in->pixels + v * in->pitch))[u];
+                    for (int i = 0; i < 3; i++) sum[i] += (p >> (i * 8) & 255) * part * (p >> 24);
+                    all += part * (p >> 24);
+                    m += part;
+                }
+            ((uint32_t *)((char *)out->pixels + y * out->pitch))[x] = all <= 0 ? 0 : (uint32_t)(all / m + 0.5) << 24 | (uint32_t)(sum[2] / all + 0.5) << 16 | (uint32_t)(sum[1] / all + 0.5) << 8 | (uint32_t)(sum[0] / all + 0.5);
+        }
+    SDL_FreeSurface(in);
+    return out;
+}
+
+static void paint_forget(App *a)
+{
+    for (int i = 0; i < a->paints; i++) if (a->paint[i].t) SDL_DestroyTexture(a->paint[i].t);
+    a->paints = 0;
+}
+
+/* A picture to be shown with each of the original's pixels `scale` wide. NULL if there is none at all. */
+static const Paint *paint_get(App *a, int id, int frame, float scale)
+{
+    for (int i = 0; i < a->paints; i++)
+        if (a->paint[i].id == id && a->paint[i].frame == frame) {
+            if (a->paint[i].scale == scale || !a->paint[i].painted) return a->paint[i].t ? &a->paint[i] : NULL;
+            SDL_DestroyTexture(a->paint[i].t);
+            a->paint[i] = a->paint[--a->paints];
+            break;
+        }
+    if (a->paints == a->paint_room) {
+        Paint *more = realloc(a->paint, sizeof *more * (size_t)(a->paint_room + 64));
+        if (!more) return NULL;
+        a->paint = more;
+        a->paint_room += 64;
+    }
+    const Image vines = { .frames = 1, .w = frame / 1000, .h = frame % 1000 }, *im = id == VINES ? &vines : game_image(&a->game, id);
+    Paint *p = &a->paint[a->paints];
+    if (!im) return NULL;
+    *p = (Paint){ .id = id, .frame = frame, .w = im->w, .h = im->h == 1 ? im->frames : im->h, .scale = scale };
+    int face = id - a->game.art_portrait;
+    SDL_Surface *s = face >= 0 && face < FACES ? paint_load("portraits", face, -1) : paint_load("pictures", id, frame);
+    p->painted = s != NULL;
+    if (s) s = paint_shrink(s, (int)(p->w * scale + 0.5f), (int)(p->h * scale + 0.5f));
+    else if (id != VINES && (im->h == 1 || frame < im->frames)) {
+        s = SDL_CreateRGBSurfaceWithFormat(0, p->w, p->h, 32, SDL_PIXELFORMAT_ARGB8888);
+        for (int i = 0; s && i < p->w * p->h; i++) {
+            int v = im->pixels[(im->h == 1 ? 0 : frame * p->w * p->h) + i];
+            const uint8_t *c = a->game.palette + v * 3;
+            ((uint32_t *)((char *)s->pixels + i / p->w * s->pitch))[i % p->w] = v == im->transparent ? 0 : 0xFF000000u | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2];
+        }
+    }
+    p->t = s ? SDL_CreateTextureFromSurface(a->ren, s) : NULL;
+    SDL_FreeSurface(s);
+    a->paints++;
+    if (!p->t) return NULL;
+    SDL_SetTextureBlendMode(p->t, SDL_BLENDMODE_BLEND);
+    SDL_SetTextureScaleMode(p->t, p->painted ? SDL_ScaleModeLinear : SDL_ScaleModeNearest);
+    return p;
+}
+
+/* Rows from to to of a picture whose top left corner is at (x, y) on the window. flip: mirrored. solid: 255 wholly. black: only its shadow. */
+static void paint_put(App *a, int id, int frame, float x, float y, float k, int from, int to, int flip, int solid, int black)
+{
+    const Paint *p = paint_get(a, id, frame, k);
+    int w, h;
+    if (!p || from < 0 || from >= p->h) return;
+    if (to > p->h) to = p->h;
+    if (to <= from) return;
+    SDL_QueryTexture(p->t, NULL, NULL, &w, &h);
+    SDL_Rect part = { 0, from * h / p->h, w, to * h / p->h - from * h / p->h };
+    SDL_FRect on = { x, y + from * k, p->w * k, (to - from) * k };
+    SDL_SetTextureAlphaMod(p->t, (Uint8)solid);
+    SDL_SetTextureColorMod(p->t, black ? 0 : 255, black ? 0 : 255, black ? 0 : 255);
+    SDL_RenderCopyExF(a->ren, p->t, &part, &on, 0, NULL, flip ? SDL_FLIP_HORIZONTAL : SDL_FLIP_NONE);
+}
+
+/* The effect going on, from painted pictures; or nothing when one of them is missing. */
+static void draw_effect(App *a, SDL_Rect to)
+{
+    EffectPut put[EFFECT_PUTS];
+    int w, h, n = a->classic ? 0 : effect_list(&a->game, a->effect, a->effect_t, put);
+    float k = (float)a->zoom, x = to.x + a->effect_x * k, y = to.y + a->effect_y * k;
+    if (!n) return;
+    effect_framed(a->effect, &w, &h);
+    const Paint *p = paint_get(a, VINES, (w + 16) * 1000 + h + 16, k);
+    for (int i = 0; i < n && p; i++) { p = paint_get(a, put[i].id, 0, k); if (p && !p->painted) p = NULL; }
+    if (!p) return;
+    SDL_Rect in = { (int)x, (int)y, (int)(w * k), (int)(h * k) };
+    SDL_SetRenderDrawColor(a->ren, 0, 0, 0, 255);
+    SDL_RenderFillRect(a->ren, &(SDL_Rect){ in.x - a->zoom * 6, in.y - a->zoom * 6, in.w + a->zoom * 12, in.h + a->zoom * 12 });
+    for (int i = 0; i < n; i++) {
+        int left = put[i].left < 0 ? 0 : put[i].left, right = put[i].right > w ? w : put[i].right;
+        SDL_RenderSetClipRect(a->ren, &(SDL_Rect){ in.x + (int)(left * k), in.y, (int)((right - left) * k), in.h });
+        paint_put(a, put[i].id, 0, x + put[i].x * k, y + put[i].y * k, k, 0, 1000, put[i].mirror, 255, 0);
+    }
+    SDL_RenderSetClipRect(a->ren, NULL);
+    paint_put(a, VINES, (w + 16) * 1000 + h + 16, x - 8 * k, y - 8 * k, k, 0, 1000, 0, 255, 0);
+}
+
+/* Modern's panel is painted when its wall is there; the files are looked for once. */
+static int panel_painted(App *a)
+{
+    enum { WALL = 3 };
+    if (!a->panel_look) {
+        const Paint *p = paint_get(a, WALL, 0, 1);
+        a->panel_look = p && p->painted ? 1 : -1;
+    }
+    return !a->classic && a->panel_look > 0;
 }
 
 /* Only the smooth things, over what is on the window already. to: where the whole plate goes, at any size. */
@@ -1542,20 +1725,29 @@ static void fine_show(App *a, int x, int y, int k)
     if (t) SDL_DestroyTexture(t);
 }
 
+static int look_wide(void *who, const char *t);
+static void look_words(void *who, int x, int y, const char *t, int tint, int ends);
+
 /* Text in a small box at zoom k. x is its middle, y its bottom. Returns where it went. */
 static SDL_Rect tag_at(App *a, int k, int x, int y, int n, const char *const line[], int bright, int tint)
 {
     int w = 0, h = 10 * n + 5, rw, rh;
     SDL_GetRendererOutputSize(a->ren, &rw, &rh);
-    for (int i = 0; i < n; i++) { int t = hud_text_width(&a->hud, line[i]) + 9; if (t > w) w = t; }
+    int sharp = panel_painted(a);
+    for (int i = 0; i < n; i++) { int t = (sharp ? look_wide(NULL, line[i]) : hud_text_width(&a->hud, line[i])) + 9; if (t > w) w = t; }
     Screen *s = plate(a, w, h);
     frame_tag(s, &a->game, 0, 0, w, h, bright);
-    for (int i = 0; i < n; i++) hud_text_tint(&a->hud, s, 5, 3 + 10 * i, line[i], tint);
+    a->fines = 0;
+    for (int i = 0; i < n; i++) {
+        if (sharp) look_words(a, 5, 3 + 10 * i, line[i], tint, 0);
+        else hud_text_tint(&a->hud, s, 5, 3 + 10 * i, line[i], tint);
+    }
     SDL_Rect r = { x - w * k / 2, y - h * k, w * k, h * k };
     if (r.x + r.w > rw) r.x = rw - r.w;
     if (r.x < 0) r.x = 0;
     if (r.y < 0) r.y = 0;
-    plate_show(a, r.x, r.y, k);
+    if (sharp) fine_show(a, r.x, r.y, k);
+    else plate_show(a, r.x, r.y, k);
     return r;
 }
 
@@ -1631,6 +1823,45 @@ static int fits_strip(const App *a)
     return !a->map_open && hud_text_width(&a->hud, a->toast) < 300;
 }
 
+/* The panel from painted pictures. Its words wait in a->fine for panel_words(), after the keys' names. */
+static void draw_painted(App *a, int x, int y, int s)
+{
+    SDL_Rect all = { x, y, panel_width(a) * s, (PANEL_MIN + (int)a->lift) * s };
+    SDL_RenderSetClipRect(a->ren, &all);
+    a->fines = 0;
+    for (int i = 0; i < a->hud.puts; i++) {
+        const HudPut *p = &a->hud.put[i];
+        if (!p->id) look_words(a, p->x, p->y, p->words, p->tint, 0);
+        else paint_put(a, p->id, p->frame, (float)(x + p->x * s), (float)(y + p->y * s), (float)s, p->from, p->to, p->flip, p->dark ? 150 : 255, p->dark);
+    }
+    SDL_RenderSetClipRect(a->ren, NULL);
+}
+
+/* They are only drawn again when they have changed. */
+static void panel_words(App *a)
+{
+    int x, y, s = panel_at(a, &x, &y), w = panel_width(a) * s, h = PANEL_H * s;
+    if (!a->panel_words || w != a->panel_words_w || h != a->panel_words_h || a->fines != a->panel_fines || memcmp(a->fine, a->panel_fine, sizeof *a->fine * (size_t)a->fines)) {
+        Canvas c = { calloc((size_t)w * h, sizeof *c.px), w, h };
+        Fine *kept = realloc(a->panel_fine, sizeof *kept * (size_t)(a->fines + 1));
+        if (a->panel_words) SDL_DestroyTexture(a->panel_words);
+        a->panel_words = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, w, h);
+        if (kept) a->panel_fine = kept;
+        if (!c.px || !a->panel_words || !kept) { free(c.px); return; }
+        a->panel_words_w = w;
+        a->panel_words_h = h;
+        a->panel_fines = a->fines;
+        if (a->fines) memcpy(kept, a->fine, sizeof *kept * (size_t)a->fines);
+        a->fine_scale = (float)s;
+        fine_all(a, &c);
+        SDL_UpdateTexture(a->panel_words, NULL, c.px, w * (int)sizeof *c.px);
+        SDL_SetTextureBlendMode(a->panel_words, SDL_BLENDMODE_BLEND);
+        free(c.px);
+    }
+    SDL_Rect from = { 0, 0, w, (PANEL_MIN + (int)a->lift) * s }, to = { x, y, from.w, from.h };
+    SDL_RenderCopy(a->ren, a->panel_words, &from, &to);
+}
+
 static void draw_panel(App *a)
 {
     int x, y, s = panel_at(a, &x, &y), pitch;
@@ -1638,7 +1869,9 @@ static void draw_panel(App *a)
     const char *say = a->toast_left > 0 && !a->asking && fits_strip(a) ? a->toast : NULL;
     int hx, hy;
     a->hud.why = !a->classic && panel_hit(a) == HUD_STATS && panel_mouse(a, &hx, &hy) ? hud_stat_at(&a->hud, hx, hy) : -1;
+    a->hud.painting = panel_painted(a);
     hud_draw(&a->hud, &a->world, slot_at(a), a->drag, say);
+    if (a->hud.painting) { draw_painted(a, x, y, s); return; }
     if (SDL_LockTexture(a->panel, NULL, &px, &pitch) == 0) {
         for (int r = 0; r < PANEL_H; r++)
             for (int c = 0; c < PANEL_W; c++) {
@@ -1657,6 +1890,11 @@ static void draw_carried(App *a)
     int x, y, s = panel_at(a, &x, &y);
     if (a->drag < 0 || a->world.pack[a->drag] < 0) return;
     float q = 16.0f * s;
+    if (panel_painted(a)) {
+        int id = a->game.art_icon + item_icon(&a->world, a->world.pack[a->drag]);
+        paint_put(a, id, 0, a->mx - q / 2, a->my - q / 2, (float)s, 0, PANEL_H, 0, 255, 0);
+        return;
+    }
     ui_icon(&a->ui, item_icon(&a->world, a->world.pack[a->drag]), (SDL_FRect){ a->mx - q / 2, a->my - q / 2, q, q });
 }
 
@@ -2555,6 +2793,11 @@ static int key_mark(App *a, int x, int y, const char *t)
     static const char *const mouse[8] = { " ##### ", "#aabcc#", "#aabcc#", "#aabcc#", "#######", "#.....#", "#.....#", " ##### " };
     static const char *const shift[8] = { "   #   ", "  ###  ", " ##### ", "#######", "  ###  ", "  ###  ", "  ###  ", "       " };
     int x0, y0, k = panel_at(a, &x0, &y0), art = *t == '^' || strchr("<|>", *t) != NULL, w = art ? 7 : hud_text_width(&a->hud, t);
+    if (panel_painted(a)) {
+        if (!art) { for (int i = 0; i < 3; i++) look_words(a, x, y, t, TINT_NONE, 0); return look_wide(NULL, t) + 1; } /* their dark edges add up */
+        fine_add(a, (Fine){ .what = *t == '^' ? FINE_SHIFT : FINE_MOUSE, .x = x, .y = y, .tint = *t == '<' ? 0 : *t == '|' ? 1 : 2 });
+        return w + 1;
+    }
     Screen *s = plate(a, w + 2, 11);
     if (!art) hud_text_tint(&a->hud, s, 1, 1, t, TINT_NONE);
     else for (int r = 0; r < 8; r++)
@@ -2593,12 +2836,24 @@ static void draw_keys(App *a)
         int x = 263 + 25 * (i % 2), y = 18 + 26 * (i / 2) + 15, q = key_mark(a, x, y, f);
         if (i == a->last_spell && magic_held(w, i)) key_mark(a, x + q, y, "|");
     }
+    int sharp = panel_painted(a);
+    if (sharp) panel_words(a);
     for (int i = 0; i < QUICK; i++) {
         SDL_FRect q = quick_rect(a, i);
         int n, slot = quick_find(w, a->quick[i], &n), held = slot >= SLOT_HEAD && slot < SLOT_MORE;
         char t[16] = { (char)(i == 3 ? '0' : '7' + i), 0 };
         Screen *p = plate(a, 24, 24);
         frame_tag(p, &a->game, 0, 0, 24, 24, held || inside(a, q));
+        if (sharp) {
+            plate_show(a, (int)q.x, (int)q.y, s);
+            if (a->quick[i]) paint_put(a, a->game.art_icon + object_info(&a->game, a->quick[i])[OB_ICON], 0, q.x + 4 * s, q.y + 4 * s, (float)s, 0, PANEL_H, 0, n ? 255 : 90, 0);
+            plate(a, 24, 24);
+            a->fines = 0;
+            look_words(a, 3, 1, t, TINT_NONE, 0);
+            if (n > 1) { snprintf(t, sizeof t, "%d", n); look_words(a, 22, 14, t, TINT_NONE, 1); }
+            fine_show(a, (int)q.x, (int)q.y, s);
+            continue;
+        }
         if (a->quick[i]) draw_image(p, &a->game, a->game.art_icon + object_info(&a->game, a->quick[i])[OB_ICON], 0, 5, 5);
         if (a->quick[i] && !n) for (int c = 0; c < 20 * 20; c++) if ((c / 20 + c) & 1) p->px[(2 + c / 20) * 24 + 2 + c % 20] = 0;
         hud_text_tint(&a->hud, p, 3, 3, t, TINT_NONE);
@@ -3025,6 +3280,7 @@ static void draw(App *a)
     SDL_RenderSetClipRect(a->ren, &view);
     SDL_RenderCopy(a->ren, a->tex, NULL, &to);
     SDL_RenderSetClipRect(a->ren, NULL);
+    if (a->effect) draw_effect(a, to);
     if (!a->classic && !a->map_open && !a->menu_open && !a->memo_open && !a->page[0] && !a->talk_open && !a->effect) { draw_labels(a); draw_names(a); }
     if (a->map_open) draw_map(a);
     else { draw_panel(a); if (!a->classic) draw_keys(a); }
@@ -3962,6 +4218,9 @@ int main(int argc, char **argv)
     ui_close(&a.ui);
     hud_close(&a.hud);
     fine_forget(&a);
+    paint_forget(&a);
+    free(a.paint);
+    free(a.panel_fine);
     for (int i = 0; i < FACES; i++) SDL_FreeSurface(a.painted[i]);
     for (int i = 0; i < STORIES; i++) if (a.story[i]) SDL_DestroyTexture(a.story[i]);
     if (a.sheet) SDL_DestroyTexture(a.sheet);

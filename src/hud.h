@@ -5,11 +5,23 @@
 
 enum { PANEL_W = 320, PANEL_H = 200, PANEL_MIN = 72 };
 
+/* One thing on the panel, for a window that draws it from painted pictures: a picture, or words when id is 0. */
+enum { HUD_PUTS = 200 };
+typedef struct {
+    int16_t id, frame, x, y;    /* RESOURCE number; panel pixels */
+    int16_t from, to;           /* only these rows of it */
+    uint8_t flip, dark, tint;   /* dark: it can not be used yet */
+    char words[96];
+} HudPut;
+
 typedef struct {
     Image font;
     uint8_t width[128];
     uint8_t px[PANEL_W * PANEL_H];
     int page;                   /* the green gem: 0 attributes, 1 magic skills, 2 weapon skills */
+    int painting;               /* hud_draw lists what there is in put[] instead of drawing it */
+    int puts;
+    HudPut put[HUD_PUTS];
     int why;                    /* attribute to explain on the blue gem, or -1 */
 } Hud;
 
@@ -22,7 +34,7 @@ int hud_why(const World *w, int attribute, char line[WHY_MAX][WHY_LEN]); /* what
 int hud_stat_at(const Hud *h, int x, int y);    /* attribute at this place on the panel, or -1 */
 int hud_text_width(const Hud *h, const char *s);
 void hud_text_on(const Hud *h, Screen *s, int x, int y, const char *text); /* the game's lettering on the dungeon view */
-enum { TINT_NONE, TINT_GREY, TINT_RED };
+enum { TINT_NONE, TINT_GREY, TINT_RED, TINT_BLUE /* only in sharp lettering */ };
 void hud_text_tint(const Hud *h, Screen *s, int x, int y, const char *text, int tint);
 
 enum { HUD_NONE = -1, HUD_DOLL = 100, HUD_DISK, HUD_FACE, HUD_ATTACK, HUD_BAR, HUD_STATS, HUD_SPELL = 110 /* + class */ };

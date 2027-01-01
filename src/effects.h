@@ -13,4 +13,9 @@ int effect_ticks(int effect);                          /* how long, in clock tic
 int effect_framed(int effect, int *w, int *h);         /* 1 if it has a frame, and the size inside it */
 /* t: ticks since it began. (x, y): where the picture or the flash goes. */
 void effect_draw(Screen *s, Game *g, int effect, double t, int x, int y);
+/* What effect_draw would put down then, from the place inside the frame, for a window that has painted pictures.
+ * Returns how many, or 0 for an effect that can not be shown that way. */
+typedef struct { int id, x, y, mirror, left, right; } EffectPut; /* nothing of it shows outside left to right */
+enum { EFFECT_PUTS = 12 };
+int effect_list(const Game *g, int effect, double t, EffectPut out[EFFECT_PUTS]);
 #endif

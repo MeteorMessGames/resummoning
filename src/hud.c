@@ -33,19 +33,36 @@ static int pixel(const Image *im, int frame, int x, int y)
     return c == im->transparent ? -1 : c;
 }
 
-/* The top or bottom rows of a picture only. */
-static void put_rows(Hud *h, const Image *im, int x, int y, int from, int to)
+/* Lists a picture, or words, for the window to draw. */
+static HudPut *list(Hud *h, int id, int frame, int x, int y)
 {
+    HudPut *p = &h->put[h->puts < HUD_PUTS ? h->puts++ : HUD_PUTS - 1];
+    *p = (HudPut){ .id = (int16_t)id, .frame = (int16_t)frame, .x = (int16_t)x, .y = (int16_t)y, .to = 1000 };
+    return p;
+}
+
+/* The top or bottom rows of a picture only. */
+static void put_rows(Hud *h, Game *g, int id, int x, int y, int from, int to)
+{
+    const Image *im = game_image(g, id);
     if (!im) return;
+    if (h->painting) { HudPut *p = list(h, id, 0, x, y); p->from = (int16_t)from; p->to = (int16_t)to; return; }
     for (int r = from; r < to && r < tall(im); r++)
         for (int c = 0; c < im->w; c++) { int p = pixel(im, 0, c, r); if (p >= 0) dot(h, x + c, y + r, (uint8_t)p); }
 }
 
-static void put(Hud *h, const Image *im, int frame, int x, int y)
+static void put_image(Hud *h, const Image *im, int frame, int x, int y)
 {
     if (!im) return;
     for (int r = 0; r < tall(im); r++)
         for (int c = 0; c < im->w; c++) { int p = pixel(im, frame, c, r); if (p >= 0) dot(h, x + c, y + r, (uint8_t)p); }
+}
+
+static void put(Hud *h, Game *g, int id, int frame, int x, int y)
+{
+    const Image *im = game_image(g, id);
+    if (!h->painting) put_image(h, im, frame, x, y);
+    else if (im) list(h, id, frame, x, y);
 }
 
 static int glyph(char c) { return (unsigned char)c < 128 ? c : '?'; }
@@ -59,7 +76,8 @@ int hud_text_width(const Hud *h, const char *s)
 
 static void text(Hud *h, int x, int y, const char *s)
 {
-    for (; *s; s++) { put(h, &h->font, glyph(*s), x, y); x += h->width[glyph(*s)]; }
+    if (h->painting) { HudPut *p = list(h, 0, 0, x, y); snprintf(p->words, sizeof p->words, "%s", s); return; }
+    for (; *s; s++) { put_image(h, &h->font, glyph(*s), x, y); x += h->width[glyph(*s)]; }
 }
 
 /* CODE.2 1f74:6ec8: a changed attribute is followed by its normal value. The lettering has
@@ -70,6 +88,13 @@ static void stat(Hud *h, int x, int y, int now, int normal)
     now = now < 0 ? 0 : now;
     normal = normal < 0 ? 0 : normal;
     snprintf(s, sizeof s, "%d", now);
+    if (h->painting && now != normal) { /* there is less room than the original's narrow digits need */
+        text(h, x + 4 - hud_text_width(h, s), y, s);
+        h->put[h->puts - 1].tint = now < normal ? TINT_RED : TINT_BLUE;
+        snprintf(n, sizeof n, "$%d", normal);
+        text(h, x + 4, y, n);
+        return;
+    }
     if (now != normal) {
         for (char *p = s; *p; p++) *p = (char)(*p - '0' + (now < normal ? 11 : 1));
         x += 4 - hud_text_width(h, s);
@@ -102,6 +127,7 @@ void hud_text_on(const Hud *h, Screen *s, int x, int y, const char *t) { hud_tex
 /* CODE.2 1f74:62ca: diagonal streaks. */
 static void marble(Hud *h, const Game *g, int y, int x, int rows, int cols, int base)
 {
+    if (h->painting) return; /* the painted gems have them */
     for (int r = 0; r < rows; r++)
         for (int c = 0; c < cols; c++) dot(h, x + c, y + r, (uint8_t)(base + g->init[INIT_MARBLE + (r + c) % 254]));
 }
@@ -124,11 +150,15 @@ static int worn_pixel(const Image *im, int slot, int x, int y) { return pixel(im
 
 static void draw_doll(Hud *h, World *w, int held)
 {
-    put(h, game_image(w->game, ART_DOLL), 0, DOLL_X, DOLL_Y);
+    if (!h->painting) put(h, w->game, ART_DOLL, 0, DOLL_X, DOLL_Y); /* else it stands on the painted wall */
     for (size_t i = 0; i < sizeof wear_order; i++) {
         int s = wear_order[i], x, y;
         const Image *im = w->pack[s] >= 0 && s != held ? worn(w, s, &x, &y) : NULL;
         if (!im) continue;
+        if (h->painting) {
+            list(h, w->game->art_worn + object_info(w->game, w->item[w->pack[s]].type)[OB_ICON], 0, DOLL_X + x, DOLL_Y + y)->flip = s == SLOT_RIGHT;
+            continue;
+        }
         for (int r = 0; r < tall(im); r++)
             for (int c = 0; c < im->w; c++) {
                 int p = worn_pixel(im, s, c, r);
@@ -151,8 +181,8 @@ static void kilograms(int weight, char *out, size_t n) { snprintf(out, n, "%d.%d
 static void describe(Hud *h, World *w, int slot)
 {
     int it = w->pack[slot], line = 148;
-    const Image *page = item_page(w, it) ? game_image(w->game, w->game->art_page + item_page(w, it) - 1) : NULL;
-    if (page) { put(h, page, 0, 150, 138); return; }
+    int page = item_page(w, it) ? w->game->art_page + item_page(w, it) - 1 : 0;
+    if (page && game_image(w->game, page)) { put(h, w->game, page, 0, 150, 138); return; }
     const uint8_t *o = object_info(w->game, w->item[it].type);
     char s[200], t[80], u[80];
     item_name(w, it, s, sizeof s);
@@ -210,11 +240,12 @@ static void attack_buttons(Hud *h, World *w)
         const uint8_t *o = it >= 0 ? object_info(w->game, w->item[it].type) : NULL;
         for (int i = 0; i < 3; i++) {
             int x = 187 + 25 * i, act = !o ? (i ? 255 : 8) : attack_action(w, hand, i);
-            put(h, game_image(w->game, ART_GOLD_BUTTON), 0, x, 18 + 26 * hand);
+            put(h, w->game, ART_GOLD_BUTTON, 0, x, 18 + 26 * hand);
             if (act >= 100 && act != 255) act = (act - 100) / 10 + 1; /* CODE.2 1f74:4c30 */
-            if (!o && !i) put(h, game_image(w->game, ART_FIST), !hand, x + 4, y);
-            if (act != 255) put(h, game_image(w->game, ART_ATTACK), act, x + 4, y);
-            if (w->fight.cool[hand] && act != 255) /* not ready yet: every other dot goes dark */
+            if (!o && !i) put(h, w->game, ART_FIST, !hand, x + 4, y);
+            if (act != 255) put(h, w->game, ART_ATTACK, act, x + 4, y);
+            if (w->fight.cool[hand] && act != 255 && h->painting) list(h, ART_GOLD_BUTTON, 0, x, 18 + 26 * hand)->dark = 1;
+            else if (w->fight.cool[hand] && act != 255) /* not ready yet: every other dot goes dark */
                 for (int r = 0; r < 24; r++) for (int c = (r + 1) & 1; c < 24; c += 2) dot(h, x + c, 18 + 26 * hand + r, 0);
         }
     }
@@ -226,15 +257,15 @@ static void spell_buttons(Hud *h, World *w)
     uint8_t s[SPELL_LEN];
     if (m->casting) { /* CODE.2 1f74:5c74 */
         spell_signs(w, m->spell, s);
-        put(h, game_image(w->game, ART_CASTING), 0, 262, 18);
-        put(h, game_image(w->game, ART_HAND), m->blank || !m->sign ? 0 : s[m->sign - 1] + 1, 270, 29);
+        put(h, w->game, ART_CASTING, 0, 262, 18);
+        put(h, w->game, ART_HAND, m->blank || !m->sign ? 0 : s[m->sign - 1] + 1, 270, 29);
         return;
     }
-    put(h, game_image(w->game, ART_SPELLS), 0, 262, 18);
+    put(h, w->game, ART_SPELLS, 0, 262, 18);
     for (int i = 0; i < CLASSES; i++) {
         int k = m->chosen[i], x = 266 + 25 * (i % 2), y = 23 + 26 * (i / 2);
-        if (m->ready[i * 10 + k]) put(h, game_image(w->game, ART_SPELL_ICON + i), k, x, y);
-        else put(h, game_image(w->game, ART_FACE), 1, x, y);
+        if (m->ready[i * 10 + k]) put(h, w->game, ART_SPELL_ICON + i, k, x, y);
+        else if (!h->painting) put(h, w->game, ART_FACE, 1, x, y);
     }
 }
 
@@ -244,30 +275,31 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
     Game *gm = w->game;
     char s[160];
     memset(h->px, 0, sizeof h->px);
-    put(h, game_image(gm, ART_PANEL), 0, 0, 0);
-    put(h, game_image(gm, g->art_portrait + hero_portrait(w)), 0, 2, 18);
-    put(h, game_image(gm, ART_HILTS), 0, 52, 18);
-    put(h, game_image(gm, ART_HILTS), 1, 89, 18);
+    h->puts = 0;
+    put(h, gm, ART_PANEL, 0, 0, 0);
+    put(h, gm, g->art_portrait + hero_portrait(w), 0, 2, 18);
+    put(h, gm, ART_HILTS, 0, 52, 18);
+    put(h, gm, ART_HILTS, 1, 89, 18);
     const Magic *m = &w->magic;
     int bled = m->health_max > 0 ? 40 - (m->health * 40 + m->health_max - 1) / m->health_max : 40;
-    put_rows(h, game_image(gm, ART_BLADE + 1), 57, 26, 40 - bled, 40);
-    put_rows(h, game_image(gm, ART_BLADE), 57, 26, 0, 40 - bled);
+    put_rows(h, gm, ART_BLADE + 1, 57, 26, 40 - bled, 40);
+    put_rows(h, gm, ART_BLADE, 57, 26, 0, 40 - bled);
     int gone = m->points_max > 0 ? 40 - (m->points * 40 + m->points_max - 1) / m->points_max : 40;
-    put_rows(h, game_image(gm, ART_STAFF + 1), 92, 26, 0, gone); /* spent */
-    put_rows(h, game_image(gm, ART_STAFF), 92, 26, gone, 40);
+    put_rows(h, gm, ART_STAFF + 1, 92, 26, 0, gone); /* spent */
+    put_rows(h, gm, ART_STAFF, 92, 26, gone, 40);
     int load = pack_weight(w), full = load * 5 / (w->magic.attribute[STRENGTH] * 10);
-    put(h, game_image(gm, ART_BAG + (full > 5 ? 5 : full)), 0, 62, 35);
+    put(h, gm, ART_BAG + (full > 5 ? 5 : full), 0, 62, 35);
     for (int i = 0; i < SHELF_MAX; i++) {
         int it = w->pack[shelf_slot(w, i)];
         if (it < 0 || shelf_slot(w, i) == held) continue;
         const Image *im = game_image(gm, g->art_icon + item_icon(w, it));
-        if (im) put(h, im, 0, 105 + 20 * (i % 4), 21 + 20 * (i / 4) + 16 - tall(im));
+        if (im) put(h, gm, g->art_icon + item_icon(w, it), 0, 105 + 20 * (i % 4), 21 + 20 * (i / 4) + 16 - tall(im));
     }
     attack_buttons(h, w);
     spell_buttons(h, w);
     draw_doll(h, w, held);
 
-    put(h, game_image(gm, ART_GREEN_GEM), 0, 186, 72);
+    put(h, gm, ART_GREEN_GEM, 0, 186, 72);
     marble(h, g, 80, 194, 40, 108, 0x70);
     static const char *const attribute[6] = { "st:", "ag:", "en:", "ac:", "tl:", "pw:" };
     for (int i = 0; i < 6 && h->page == 0; i++) {
@@ -280,7 +312,7 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
         snprintf(s, sizeof s, "%d", h->page == 1 ? m->skill[i] : hero_skill(w, i));
         text(h, 284, 82 + 9 * i, s);
     }
-    put(h, game_image(gm, ART_BLUE_GEM), 0, 102, 128);
+    put(h, gm, ART_BLUE_GEM, 0, 102, 128);
     marble(h, g, 136, 110, 56, 192, 0x80);
     if (held >= 0) over = held;
     char why[WHY_MAX][WHY_LEN];
@@ -288,7 +320,7 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
     if (over >= 0 && over < PACK_MAX && w->pack[over] >= 0) describe(h, w, over);
     else if (h->why >= 0 && (lines = hud_why(w, h->why, why)) > 0) for (int i = 0; i < lines; i++) text(h, 118, 146 + 10 * i, why[i]);
     else {
-        put(h, game_image(gm, ART_CREST), 0, 228, 139);
+        if (!h->painting) put(h, gm, ART_CREST, 0, 228, 139);
         text(h, 118, 148, message(w, TEXT_LEVEL + (w->fight.level > 12 ? 11 : w->fight.level - 1), s, sizeof s));
         kilograms(load, s, sizeof s);
         text(h, 118, 158, s);
@@ -301,7 +333,7 @@ void hud_draw(Hud *h, World *w, int over, int held, const char *say)
         snprintf(s, sizeof s, "Armour: %d", hero_armour(w));
         text(h, 118, 184, s);
     }
-    put(h, game_image(gm, ART_DISK), 0, 284, 139);
+    put(h, gm, ART_DISK, 0, 284, 139);
     if (say && *say) text(h, 5, 4, say);
     if (w->shelf_page || shelf_more(w)) { snprintf(s, sizeof s, "%d/2", w->shelf_page + 1); text(h, 136, 121, s); }
 }
@@ -352,19 +384,20 @@ static int list_step(int n) { return n > 14 ? 256 / n : 18; }
 void hud_memorise(Hud *h, World *w, const uint8_t *signs, int n, int list, uint8_t *px, uint8_t *solid)
 {
     /* Borrows the panel's pixels: the panel is drawn afresh every time. */
-    const Image *back = game_image(w->game, ART_MEMO), *hand = game_image(w->game, ART_HAND);
+    const Image *back = game_image(w->game, ART_MEMO);
     memset(h->px, 0, sizeof h->px);
-    put(h, back, 0, 0, 0);
+    h->painting = 0;
+    put(h, w->game, ART_MEMO, 0, 0, 0);
     for (int k = 0, i; (i = hud_memo_sign(w, k)) >= 0; k++) {
         char key[2] = { (char)('A' + k), 0 };
-        put(h, hand, i + 1, 0x49 + 32 * (k % 6), 7 + 33 * (k / 6));
+        put(h, w->game, ART_HAND, i + 1, 0x49 + 32 * (k % 6), 7 + 33 * (k / 6));
         text(h, 0x59 + 32 * (k % 6), 7 + 33 * (k / 6) + 25, key);
     }
-    for (int i = 0; i < n; i++) put(h, hand, signs[i] + 1, 150 - 16 * n + 32 * i, 75);
+    for (int i = 0; i < n; i++) put(h, w->game, ART_HAND, signs[i] + 1, 150 - 16 * n + 32 * i, 75);
     if (list) {
         uint8_t s[SPELLS];
         int count = known_spells(w, s);
-        for (int i = 0; i < count; i++) put(h, game_image(w->game, ART_SPELL_ICON + s[i] / 10), s[i] % 10, 22 + i * list_step(count), 110);
+        for (int i = 0; i < count; i++) put(h, w->game, ART_SPELL_ICON + s[i] / 10, s[i] % 10, 22 + i * list_step(count), 110);
     }
     memcpy(px, h->px, MEMO_W * MEMO_H);
     for (int y = 0; y < MEMO_H; y++)
