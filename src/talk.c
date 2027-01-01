@@ -255,9 +255,10 @@ static int act(World *w)
         if (a == CITADEL) t->leave = CITADEL;
         break;
     case DO_SEND_HOME: t->leave = 1; break;
+    case DO_ENDING: w->ending = ENDING_LAST; t->over = 1; t->at = -1; break; /* CODE.2 1f74:6929, which never comes back */
     case DO_END: t->over = 1; t->at = -1; break;
     case DO_GOTO: choose(w, a); return t->show != TALK_NONE;
-    default: break; /* the rest are the disk menu's and the ending's */
+    default: break; /* the rest are the disk menu's */
     }
     return 0;
 }

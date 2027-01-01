@@ -3,6 +3,7 @@
 #ifndef CREATE_H
 #define CREATE_H
 #include "hud.h"
+#include "tall.h"
 
 enum { MOST = 20 }; /* an attribute can not start higher */
 enum { BY_CHANCE, BY_POOL, BY_BOTH }; /* the original's three ways to get attributes */
@@ -20,15 +21,16 @@ void hero_make(World *w, const Person *p);
 
 enum { STEP_TITLE, STEP_READY, STEP_TOLD, STEP_FACE, STEP_NAME, STEP_WAY, STEP_POINTS, STEP_WEAPON, STEP_MAGIC, STEP_SHEET };
 enum { CREATE_GOING, CREATE_DONE, CREATE_LEFT, CREATE_RESTORE };
-enum { TALL_W = 320, TALL_H = 400, SHEET_H = 200 }; /* Classic's pixels are half as high as they are wide */
+enum { SHEET_H = 200 };
 enum { KEY_ENTER = 1, KEY_ESCAPE, KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT, KEY_BACK, KEY_NEXT, KEY_BEFORE };
 
 typedef struct {
     Game *game;
     const Hud *hud;
-    Image big;
-    uint8_t big_w[128];
+    Tall pen;
     int classic, step, at;      /* at: the chosen line, or -1 */
+    int fresh;                  /* the sheet was just opened: the letter that did it is not for the name */
+    int titled;                 /* Modern's sheet, after the original's title */
     int page;                   /* STEP_TOLD: which part of the story */
     double left;                /* seconds until it goes on by itself */
     int method, pool, line;     /* line: the attribute being changed */
@@ -42,6 +44,7 @@ typedef struct {
 } Create;
 
 int create_open(Create *c, Game *g, const Hud *hud, int classic, uint32_t seed); /* 0 on success */
+void create_title(Create *c);                    /* Modern: the original's title first, then the sheet */
 void create_close(Create *c);
 int create_height(const Create *c);
 void create_draw(Create *c, Screen *s, uint8_t palette[768]);

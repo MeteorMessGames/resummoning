@@ -402,8 +402,25 @@ static void put_draw(Screen *s, Game *g, const Put *q, int x, int y)
     }
 }
 
+/* 27b6:3803: a ladder goes by under the hero's hands, three pictures of each. Every picture of hands is mirrored each time it comes round. */
+static void climb(Show *p, int up, int hands)
+{
+    enum { LADDER, HANDS = 3, STEPS = 24 };
+    for (int i = 0, at = 0; i < STEPS; i++, at = (at + (up ? 1 : 5)) % 3) {
+        put(p, LADDER + at, 0, 0);
+        if (hands) put(p, HANDS + at, 0x26, 0)->how = (i / 3 + (up && !at)) % 2 ? MIRROR : PLAIN;
+        if (shown(p, 5)) return;
+    }
+}
+
+static void down(Show *p) { climb(p, 0, 1); }
+static void up(Show *p) { climb(p, 1, 1); }
+static void down_unseen(Show *p) { climb(p, 0, 0); }
+static void up_unseen(Show *p) { climb(p, 1, 0); }
+
 /* DS:0b88, and the program for each. */
 static const struct { uint8_t w, h; void (*play)(Show *); } acts[] = {
+    [EFFECT_DOWN] = { 96, 64, down }, [EFFECT_UP] = { 96, 64, up }, [EFFECT_DOWN_UNSEEN] = { 96, 64, down_unseen }, [EFFECT_UP_UNSEEN] = { 96, 64, up_unseen },
     [EFFECT_FALL] = { 56, 96, NULL }, [EFFECT_GHOST] = { 80, 80, ghost }, [EFFECT_PRISONER] = { 48, 112, prisoner },
     [EFFECT_GATES] = { 120, 88, gates }, [EFFECT_ARMOURER] = { 104, 64, armourer }, [EFFECT_SEALS] = { 72, 80, NULL },
     [EFFECT_MEND] = { 152, 32, mend },

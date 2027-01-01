@@ -64,6 +64,8 @@ typedef struct {
     int sliding, slide_from;              /* dragging the panel by its top edge */
     int menu_open, menu_at;
     Create create;                        /* a new hero is being made: the game waits */
+    Ending film;                          /* an ending is on: the game waits */
+    int filming;
     int creating, no_game;                /* no_game: there is nothing to go back to or save yet */
     int asking;                           /* Classic: "Start a new game (Y/N) ?" is up, in place of the menu */
     char folder[1024];                    /* the player's copy of the game */
@@ -759,6 +761,27 @@ static int close_in(App *a, double pixels)
     return 1;
 }
 
+/* Modern: a wall's corner catches the hero beside an opening. Steps sideways towards the
+ * opening when half a square or less is enough to get in. Returns 1 if it moved. */
+static int round_corner(App *a, double dr, double dc, double pixels)
+{
+    const Level *lv = lv_of(a);
+    double in = 0.4; /* this far in must be clear, so that it is an opening */
+    if ((dr != 0) == (dc != 0) || fits(lv, a->row + dr * 0.1, a->col + dc * 0.1)) return 0;
+    int open[2] = { 1, 1 };
+    for (int i = 1; i <= 25; i++)
+        for (int k = 0; k < 2; k++) {
+            double by = (k ? -0.02 : 0.02) * i, sr = dc != 0 ? by : 0, sc = dr != 0 ? by : 0;
+            if (!open[k]) continue;
+            if (!fits(lv, a->row + sr, a->col + sc)) { open[k] = 0; continue; }
+            if (!fits(lv, a->row + sr + dr * in, a->col + sc + dc * in)) continue;
+            double most = pixels / leg_pixels(sr, sc);
+            if (most > 1) most = 1;
+            return walk(a, sr * most, sc * most, 0);
+        }
+    return 0;
+}
+
 static void step_hero(App *a, double pixels)
 {
     Hero *h = &a->hero;
@@ -777,6 +800,7 @@ static void step_hero(App *a, double pixels)
         h->facing = d;
         moved = walk(a, dr * k, dc * k, 1);
         if (a->world.moved) { settle(a); return; }
+        if (!moved && !a->classic) moved = round_corner(a, dr, dc, pixels);
         if (a->classic) a->walked += moved ? pixels : 0;
         else if (moved) {
             /* Sliding along a wall: keep the pace, and face the way the hero really goes. */
@@ -1191,6 +1215,11 @@ static void click(App *a, int first)
     }
     square_at(a, &r, &c);
     route_to(a, r, c);
+    if (world_use_kind(&a->world, r, c) == USE_LADDER && lv_of(a)->tile[r][c] != 0x25) { /* whoever walks into a ladder climbs it */
+        a->want = USE_LADDER;
+        a->want_row = r;
+        a->want_col = c;
+    }
 }
 
 static const SDL_Color gold = { 255, 208, 96, 255 };
@@ -1881,7 +1910,6 @@ static void create_start(App *a)
     a->creating = 1;
     a->path_len = 0;
     a->fire = a->throwing = 0;
-    SDL_ShowCursor(!a->classic); /* the original has its own pointer there */
 }
 
 static void menu_do(App *a, int i)
@@ -2305,7 +2333,8 @@ static void draw_names(App *a)
         if (!chosen || (over >= 0 && i != over)) continue; /* one name at a time */
         char name[80];
         creature_name(&a->world, c, name, sizeof name);
-        SDL_Rect t = tag(a, (int)x, (int)(y - 6 * k), 1, (const char *const[]){ name }, i == a->target, TINT_NONE);
+        int nx, ny, half = panel_at(a, &nx, &ny) / 2; /* half the panel's lettering */
+        SDL_Rect t = tag_at(a, half < 1 ? 1 : half, (int)x, (int)(y - 6 * k), 1, (const char *const[]){ name }, i == a->target, TINT_NONE);
         int who, state = i == over ? aim_state(a, &who) : 0;
         if (state < 2) continue;
         const char *why = state == 2 ? "not in line" : "too far";
@@ -2398,33 +2427,102 @@ static SDL_Rect create_spot(const App *a)
     return (SDL_Rect){ (rw - w) / 2, (rh - h) / 2, w, h };
 }
 
-static void draw_create(App *a)
+/* Draws a large screen of the original's. Where it is CLEAR, what is there already stays. */
+static void tall_show(App *a, const Screen *s, const uint8_t palette[768])
 {
     enum { SHARP = 4 }; /* drawn larger first, so that uneven sizes only soften the edges */
-    int h = create_height(&a->create);
-    uint8_t palette[768];
-    Screen *s = plate(a, TALL_W, h);
-    if (a->quit) return;
-    create_draw(&a->create, s, palette);
-    SDL_Texture *t = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, TALL_W * SHARP, h * SHARP);
+    SDL_Texture *t = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, s->w * SHARP, s->h * SHARP);
     void *px;
     int pitch;
-    SDL_SetRenderDrawColor(a->ren, 0, 0, 0, 255);
-    SDL_RenderClear(a->ren);
     if (!t) return;
     if (SDL_LockTexture(t, NULL, &px, &pitch) == 0) {
-        for (int y = 0; y < h * SHARP; y++)
-            for (int x = 0; x < TALL_W * SHARP; x++) {
+        for (int y = 0; y < s->h * SHARP; y++)
+            for (int x = 0; x < s->w * SHARP; x++) {
                 int v = s->px[y / SHARP * s->w + x / SHARP];
-                const uint8_t *p = palette + (v == CLEAR ? 0 : v * 3);
-                ((uint32_t *)((char *)px + y * pitch))[x] = v == CLEAR ? 0xFF000000u : 0xFF000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+                const uint8_t *p = palette + v * 3;
+                ((uint32_t *)((char *)px + y * pitch))[x] = v == CLEAR ? 0 : 0xFF000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
             }
         SDL_UnlockTexture(t);
     }
     SDL_Rect to = create_spot(a);
+    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
     SDL_SetTextureScaleMode(t, SDL_ScaleModeLinear);
     SDL_RenderCopy(a->ren, t, NULL, &to);
     SDL_DestroyTexture(t);
+}
+
+static void draw_create(App *a)
+{
+    uint8_t palette[768];
+    Screen *s = plate(a, TALL_W, create_height(&a->create));
+    if (a->quit) return;
+    create_draw(&a->create, s, palette);
+    SDL_SetRenderDrawColor(a->ren, 0, 0, 0, 255);
+    SDL_RenderClear(a->ren);
+    tall_show(a, s, palette);
+}
+
+/* ---- The endings ---- */
+
+static void film_start(App *a)
+{
+    World *w = &a->world;
+    int which = w->ending;
+    w->ending = ENDING_NONE;
+    if (which == ENDING_MAGIC || which == ENDING_WITCH) w->story.var[STAFF_STORY] = 2; /* the save from just before it can try another way */
+    save_game(a, "auto.sav");
+    if (ending_open(&a->film, &a->game, which, a->classic)) a->film.which = which; /* no memory for it: go straight on */
+    a->film.over = !a->film.frames;
+    a->filming = 1;
+    a->path_len = 0;
+    a->fire = a->throwing = 0;
+    a->target = a->drag = -1;
+    a->map_open = a->memo_open = a->menu_open = a->page[0] = 0;
+    a->toast_left = 0;
+    SDL_ShowCursor(0);
+}
+
+/* Goes on once it is over. */
+static void film_end(App *a)
+{
+    int which = a->film.which;
+    if (!a->film.over) return;
+    if (a->film.frames) ending_close(&a->film);
+    a->filming = 0;
+    a->hold = 1e9;
+    SDL_ShowCursor(1);
+    if (which == ENDING_BOREL) {
+        magic_after_borel(&a->world);
+        settle(a);
+    } else { /* back to the title, as the original does */
+        a->no_game = 1;
+        create_start(a);
+        if (!a->classic && which != ENDING_LAST) create_title(&a->create);
+    }
+}
+
+/* Any key goes on, as in the original. In Modern Escape leaves. */
+static void film_key(App *a, SDL_Keysym k)
+{
+    if (k.sym == SDLK_F11 || (k.sym == SDLK_RETURN && (k.mod & KMOD_ALT))) set_full(a);
+    else if (!a->classic && k.sym == SDLK_ESCAPE) a->film.over = 1;
+    else ending_skip(&a->film);
+}
+
+static void draw_film(App *a)
+{
+    uint8_t palette[768];
+    int w, h;
+    Screen *s = plate(a, TALL_W, ending_height(&a->film));
+    if (a->quit) return;
+    ending_draw(&a->film, s, palette);
+    SDL_SetRenderDrawColor(a->ren, 0, 0, 0, 255);
+    if (a->film.which != ENDING_LAST) SDL_RenderClear(a->ren);
+    SDL_Rect to = create_spot(a);
+    SDL_GetRendererOutputSize(a->ren, &w, &h);
+    const SDL_Rect round[4] = { { 0, 0, to.x, h }, { to.x + to.w, 0, w - to.x - to.w, h }, { 0, 0, w, to.y }, { 0, to.y + to.h, w, h - to.y - to.h } };
+    for (int i = 0; i < 4; i++) if (round[i].w > 0 && round[i].h > 0) SDL_RenderFillRect(a->ren, &round[i]);
+    tall_show(a, s, palette);
 }
 
 static void create_point(App *a, int button)
@@ -2445,14 +2543,30 @@ static void create_press(App *a, SDL_Keysym k)
     if (k.sym > ' ' && k.sym < 127) create_key(&a->create, k.sym);
 }
 
+/* 0 on success */
+static int load_newest(App *a)
+{
+    char p[2][1200];
+    time_t when[2] = { 0, 0 };
+    static const char *const name[2] = { "auto.sav", "quick.sav" };
+    for (int i = 0; i < 2; i++) {
+        struct stat st;
+        config_file(p[i], sizeof p[i], name[i]);
+        if (!stat(p[i], &st)) when[i] = st.st_mtime;
+    }
+    int first = when[1] > when[0];
+    return (!when[first] || load_game(a, name[first])) && (!when[!first] || load_game(a, name[!first]));
+}
+
 /* Goes on once the hero is ready, or the player thinks better of it. */
 static void create_end(App *a)
 {
+    SDL_ShowCursor(!a->create.classic); /* the original has its own pointer there */
     int how = a->create.result;
     Person who = a->create.who;
     a->create.result = CREATE_GOING;
     if (how == CREATE_GOING) return;
-    if (how == CREATE_RESTORE && load_game(a, "quick.sav") && load_game(a, "auto.sav")) return; /* nothing to restore */
+    if (how == CREATE_RESTORE && (a->classic ? load_game(a, "quick.sav") && load_game(a, "auto.sav") : load_newest(a))) return; /* nothing to restore */
     a->creating = 0;
     create_close(&a->create);
     SDL_ShowCursor(1);
@@ -2504,6 +2618,7 @@ static void draw(App *a)
     void *px;
     resize(a);
     if (a->creating) { draw_create(a); return; }
+    if (a->filming && a->film.which != ENDING_LAST) { draw_film(a); return; }
     if (!a->tex) return;
     camera(a, &cx, &cy);
     if (a->effect) {
@@ -2540,6 +2655,7 @@ static void draw(App *a)
     if (a->world.fight.dead && !a->effect) draw_death(a);
     if (a->menu_open && a->old_open) draw_old(a);
     else if (a->menu_open) draw_menu(a);
+    if (a->filming) draw_film(a);
 }
 
 /* ---- Conversations ---- */
@@ -2937,19 +3053,7 @@ static void press_attack(App *a, int hand, int button)
 }
 
 /* After death: the newest save, or a new game. */
-static void come_back(App *a)
-{
-    char p[2][1200];
-    time_t when[2] = { 0, 0 };
-    static const char *const name[2] = { "auto.sav", "quick.sav" };
-    for (int i = 0; i < 2; i++) {
-        struct stat st;
-        config_file(p[i], sizeof p[i], name[i]);
-        if (!stat(p[i], &st)) when[i] = st.st_mtime;
-    }
-    int first = when[1] > when[0];
-    if ((!when[first] || load_game(a, name[first])) && (!when[!first] || load_game(a, name[!first]))) create_start(a);
-}
+static void come_back(App *a) { if (load_newest(a)) create_start(a); }
 
 /* ---- Classic: the pack from the keyboard. CODE.2 0048:f130 ---- */
 
@@ -3359,6 +3463,10 @@ int main(int argc, char **argv)
         SDL_Event e;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_QUIT) a.quit = 1;
+            else if (a.filming && e.type == SDL_KEYDOWN) { if (!e.key.repeat) film_key(&a, e.key.keysym); }
+            else if (a.filming && e.type == SDL_MOUSEBUTTONDOWN) ending_skip(&a.film);
+            else if (a.filming && e.type == SDL_DROPFILE) SDL_free(e.drop.file);
+            else if (a.filming && e.type != SDL_WINDOWEVENT) ;
             else if (a.creating && a.create.result) ; /* made up their mind already */
             else if (a.creating && e.type == SDL_KEYDOWN && (!e.key.repeat || e.key.keysym.sym != SDLK_RETURN)) create_press(&a, e.key.keysym);
             else if (a.creating && e.type == SDL_TEXTINPUT) create_type(&a.create, e.text.text);
@@ -3403,11 +3511,14 @@ int main(int argc, char **argv)
         if (dt > 0.05) dt = 0.05;
         a.hold -= dt;
         if (a.creating) { create_tick(&a.create, dt); create_end(&a); }
-        if (!a.creating && (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) && a.hold <= 0 && a.drag < 0 && !a.sliding && !a.map_open && !a.memo_open && !a.menu_open && !a.page[0] && !a.talk_open) {
+        if (a.filming) { ending_tick(&a.film, dt * CLOCK_RATE / 10); film_end(&a); }
+        int waits = a.creating || a.filming;
+        if (!waits && (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) && a.hold <= 0 && a.drag < 0 && !a.sliding && !a.map_open && !a.memo_open && !a.menu_open && !a.page[0] && !a.talk_open) {
             click(&a, 0); /* keep following a held button */
             a.hold = 0.1;
         }
-        if (!a.creating) { update(&a, dt); talk_open(&a); }
+        if (!waits) { update(&a, dt); talk_open(&a); }
+        if (!waits && a.world.ending && !a.world.talk.show && !a.talk_open && !a.effect) film_start(&a);
         draw(&a);
         if (shot && --frames <= 0) {
             int w, h;

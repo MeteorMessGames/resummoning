@@ -4,8 +4,9 @@
 #include "game.h"
 
 /* The original's own number and one, for those in a vine frame; then a flash for each kind of sphere. */
-enum { EFFECT_NONE, EFFECT_FALL = 3, EFFECT_GHOST, EFFECT_PRISONER, EFFECT_GATES = 7, EFFECT_ARMOURER, EFFECT_SEALS, EFFECT_MEND, EFFECT_DJINN,
-       EFFECT_ANTIDOTE, EFFECT_SMITH = 14, EFFECT_COBBLER, EFFECT_BLADE, EFFECT_SPHERE = 32 };
+enum { EFFECT_NONE, EFFECT_DOWN, EFFECT_UP, EFFECT_FALL, EFFECT_GHOST, EFFECT_PRISONER, EFFECT_GATES = 7, EFFECT_ARMOURER, EFFECT_SEALS, EFFECT_MEND, EFFECT_DJINN,
+       EFFECT_ANTIDOTE, EFFECT_SMITH = 14, EFFECT_COBBLER, EFFECT_BLADE,
+       EFFECT_DOWN_UNSEEN, EFFECT_UP_UNSEEN /* an invisible hero on a ladder */, EFFECT_SPHERE = 32 };
 
 int effect_known(int effect);                          /* 1 for a picture in a frame that can be shown */
 int effect_ticks(int effect);                          /* how long, in clock ticks */

@@ -39,6 +39,7 @@ const char *game_open(Game *g, const char *folder)
     if (!c || n < 769) { free(c); game_close(g); return "COLORS is missing or damaged."; }
     for (int i = 0; i < 768; i++) g->palette[i] = (uint8_t)((c[1 + i] & 63) * 255 / 63);
     for (int i = 0; i < 768 && n >= 1537; i++) g->map_palette[i] = (uint8_t)((c[769 + i] & 63) * 255 / 63);
+    for (int i = 0; i < 768 && n >= 8 * 768 + 1; i++) g->end_palette[i] = (uint8_t)((c[1 + 7 * 768 + i] & 63) * 255 / 63);
     for (int i = 0; i < 768 && n >= 7 * 768 + 1; i++) g->train_palette[i] = (uint8_t)((c[1 + 6 * 768 + i] & 63) * 255 / 63);
     free(c);
     g->init = slurp(folder, "INIT", &g->init_len);

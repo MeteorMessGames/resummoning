@@ -14,8 +14,8 @@ enum { T_WHAT_IS = 0x26CB, T_HER = 0x26D5, T_HIS = 0x26D9, T_NAME = 0x26DD, T_SH
 enum { LABEL_HITS = 6, LABEL_SPELLS, LABEL_POOL, LABEL_KEEP, LABEL_REDO };
 /* Pictures, counted from INIT's first word. */
 enum { P_POINTER = 0, P_COUNCIL = 1, P_COUNCIL_LOW, P_ORB_SHINE, P_KHAIL = 9, P_KHAIL_LOW, P_JAIRUS, P_JAIRUS_LOW, P_WEAPONS = 13, P_MAGICS = 17,
-       P_VINES = 21, P_SIGNS = 29, P_COUNCIL_GEM = 47, P_HALL, P_HANDS, P_HANDS_AGAIN, P_OATH, P_HALL_LOW, P_OFFER, P_OATHS };
-enum { GOLD = 0x50, FIRE = 0x40, GREY = 0x00, BRIGHT = 0xE0 /* grey that does not go dark with the picture */ };
+       P_SIGNS = 29, P_COUNCIL_GEM = 47, P_HALL, P_HANDS, P_HANDS_AGAIN, P_OATH, P_HALL_LOW, P_OFFER, P_OATHS };
+enum { GOLD = TALL_GOLD, FIRE = 0x40, GREY = 0x00, BRIGHT = 0xE0 /* grey that does not go dark with the picture */ };
 
 /* ---- The rules ---- */
 
@@ -88,80 +88,11 @@ void hero_make(World *w, const Person *p)
 static const char *label(const Create *c, int i) { return game_tale(c->game, LABELS + 2 * i); }
 static const char *said(const Create *c, int at) { return c->game->tale + at; }
 
-static int wide(const Create *c, const char *t)
-{
-    int w = 0;
-    for (; *t; t++) w += c->big_w[*t & 127];
-    return w;
-}
-
-/* The large lettering is gold; base puts another row of colours in its place. */
-static void letters(const Create *c, Screen *s, int x, int y, const char *t, int base)
-{
-    for (; *t; x += c->big_w[*t++ & 127])
-        for (int i = 0; i < c->big.w * c->big.h; i++) {
-            int v = c->big.pixels[(*t & 127) * c->big.w * c->big.h + i], X = x + i % c->big.w, Y = y + i / c->big.w;
-            if (v == c->big.transparent || X < 0 || Y < 0 || X >= s->w || Y >= s->h) continue;
-            s->px[Y * s->w + X] = (uint8_t)(v >> 4 == GOLD >> 4 ? v - GOLD + base : v);
-        }
-}
-
-/* CODE.1 0048:1502. Returns the row after the last. */
-static int tell(const Create *c, Screen *s, const char *t, int middle, int x, int y, int w)
-{
-    char line[160];
-    while (*t) {
-        int fit = 0;
-        for (int i = 1; i < (int)sizeof line; i++) {
-            if (t[i] && t[i] != ' ') continue;
-            snprintf(line, sizeof line, "%.*s", i, t);
-            if (fit && wide(c, line) >= w) break;
-            fit = i;
-            if (!t[i]) break;
-        }
-        if (!fit) break;
-        snprintf(line, sizeof line, "%.*s", fit, t);
-        letters(c, s, middle ? x + (w - wide(c, line)) / 2 : x, y, line, GOLD);
-        y += c->big.h + 3;
-        for (t += fit; *t == ' '; t++) ;
-    }
-    return y;
-}
-
 static void art(const Create *c, Screen *s, int id, int row, int col) { frame_picture(s, c->game, c->game->init[0] + c->game->init[1] * 256 + id, col, row); }
 
 static void fill(Screen *s, int x, int y, int w, int h, int v)
 {
     for (int r = y; r < y + h && r < s->h; r++) if (r >= 0) memset(s->px + r * s->w + x, v, (size_t)w);
-}
-
-/* A picture stored a line at a time. up: each line drawn twice. back: mirrored. */
-static void lines(const Create *c, Screen *s, int id, int x, int y, int up, int back)
-{
-    const Image *im = game_image(c->game, id);
-    if (!im) return;
-    int h = im->h == 1 ? im->frames : im->h;
-    for (int r = 0; r < h * up; r++)
-        for (int i = 0; i < im->w; i++) {
-            int v = im->pixels[r / up * im->w + (back ? im->w - 1 - i : i)], X = x + i, Y = y + r;
-            if (v != im->transparent && X >= 0 && Y >= 0 && X < s->w && Y < s->h) s->px[Y * s->w + X] = (uint8_t)v;
-        }
-}
-
-/* CODE.1 0048:008d: vines for pixels half as high as they are wide */
-static void vines(const Create *c, Screen *s, int row, int col, int rows, int cols, int glass)
-{
-    uint32_t seed = (uint32_t)(row * 31 + col);
-    int id = c->game->init[0] + c->game->init[1] * 256 + P_VINES;
-    if (glass) frame_glass(s, c->game, col + 8, row + 16, cols * 8 - 16, rows * 16 - 32, (unsigned)chance(&seed, 100));
-    for (int r = 0; r < rows; r++)
-        for (int k = 0; k < cols; k++) {
-            int edge = r == 0 || r == rows - 1, side = k == 0 || k == cols - 1, f;
-            if (edge) f = side ? 0 : k == 1 || k == cols - 2 ? 1 : k > cols / 3 && k < cols - cols / 3 - 1 ? 2 : 4 + chance(&seed, 9);
-            else if (side) f = r == 1 || r == rows - 2 ? 1 : r > rows / 3 && r < rows - rows / 3 - 1 ? 3 : 13 + chance(&seed, 9);
-            else continue;
-            draw_image(s, c->game, id, f, col + k * 8, row + r * 16);
-        }
 }
 
 static void council(Create *c, Screen *s, int face)
@@ -171,7 +102,7 @@ static void council(Create *c, Screen *s, int face)
     art(c, s, P_COUNCIL_GEM, 0, 0x85);
     if (!face) return;
     fill(s, 0x88, 0x2C, 0x30, 0x60, 0x5D);
-    lines(c, s, c->game->art_portrait + c->who.face, 0x88, 0x2C, 2, 0);
+    tall_lines(&c->pen, s, c->game->art_portrait + c->who.face, 0x88, 0x2C, 2, 0);
     art(c, s, P_ORB_SHINE, 0x2C, 0x88);
 }
 
@@ -199,7 +130,7 @@ static void tell_page(Create *c, int page)
     c->step = STEP_TOLD;
     c->page = page;
     told_text(c, t, sizeof t);
-    int w = wide(c, t);
+    int w = tall_wide(&c->pen, t);
     c->left = w / 320 * 3 + w % 320 / 150 + 3; /* CODE.1 0048:1502 */
     if (told[page].scene == IN_BOTH) c->left *= 2;
 }
@@ -216,6 +147,15 @@ static void roll(Create *c)
 {
     c->pool = person_roll(&c->who, c->method, &c->seed);
     memcpy(c->least, c->who.attribute, sizeof c->least);
+}
+
+static void sheet(Create *c);
+
+void create_title(Create *c)
+{
+    c->titled = c->classic = 1;
+    c->x = c->y = -1;
+    go(c, STEP_TITLE);
 }
 
 static void next_page(Create *c)
@@ -237,7 +177,7 @@ static void draw_told(Create *c, Screen *s)
         art(c, s, P_HALL, 0x32, 0x68);
         if (line == 17) {
             art(c, s, P_HANDS, 0x74, 0xAE);
-            lines(c, s, c->game->init[0] + c->game->init[1] * 256 + P_HANDS, 0x6D, 0x7A, 1, 1);
+            tall_lines(&c->pen, s, c->game->init[0] + c->game->init[1] * 256 + P_HANDS, 0x6D, 0x7A, 1, 1);
         }
         if (line == 19 || line == 20) art(c, s, P_OFFER, 0x6A, 0x9D);
         if (line >= 22) {
@@ -246,18 +186,18 @@ static void draw_told(Create *c, Screen *s)
         }
         art(c, s, P_HALL_LOW, 0x8C, 0x68);
         fill(s, 0x68, 0x32 + 0x9D, 0x78, 0x18, 0); /* hands stop at the picture's edge */
-        tell(c, s, t, 1, 0, 0xFA, TALL_W);
+        tall_tell(&c->pen, s, t, 1, 0, 0xFA, TALL_W);
         break;
     case IN_KHAIL: case IN_JAIRUS: case IN_BOTH:
         if (told[c->page].scene != IN_JAIRUS) { art(c, s, P_KHAIL_LOW, 0xF2, 0x20); art(c, s, P_KHAIL, 0x2A, 0x20); }
         if (told[c->page].scene != IN_KHAIL) { art(c, s, P_JAIRUS_LOW, 0xF2, 0xD0); art(c, s, P_JAIRUS, 0x2A, 0xD0); }
-        if (told[c->page].scene == IN_KHAIL) tell(c, s, t, 0, 0xA0, 0x2A, 0xA0);
-        else if (told[c->page].scene == IN_JAIRUS) tell(c, s, t, 0, 0, 0x2A, 200);
-        else { tell(c, s, t, 1, 0, 0, TALL_W); tell(c, s, game_tale(c->game, TALE + 2 * 27), 1, 0, 0x177 - 15, TALL_W); }
+        if (told[c->page].scene == IN_KHAIL) tall_tell(&c->pen, s, t, 0, 0xA0, 0x2A, 0xA0);
+        else if (told[c->page].scene == IN_JAIRUS) tall_tell(&c->pen, s, t, 0, 0, 0x2A, 200);
+        else { tall_tell(&c->pen, s, t, 1, 0, 0, TALL_W); tall_tell(&c->pen, s, game_tale(c->game, TALE + 2 * 27), 1, 0, 0x177 - 15, TALL_W); }
         break;
     default:
         council(c, s, told[c->page].scene != IN_ORB);
-        tell(c, s, t, 1, 0, 0x154, TALL_W);
+        tall_tell(&c->pen, s, t, 1, 0, 0x154, TALL_W);
     }
 }
 
@@ -296,7 +236,7 @@ static void number(const Create *c, Screen *s, int x, int y, int n)
 {
     char t[12];
     snprintf(t, sizeof t, "%d", n);
-    letters(c, s, x, y, t, c->step == STEP_POINTS ? FIRE : GOLD);
+    tall_letters(&c->pen, s, x, y, t, c->step == STEP_POINTS ? FIRE : GOLD);
 }
 
 static int hits(const Person *p) { return 20 + p->attribute[STRENGTH] + p->attribute[ENDURANCE]; }
@@ -307,14 +247,14 @@ static void draw_points(const Create *c, Screen *s)
 {
     for (int i = 0; i < 8 + (c->method != BY_CHANCE); i++) {
         int y = i * 35 + (i > 5 ? 10 : 0) + 0x22, v = i < 6 ? c->who.attribute[i] : i == 6 ? hits(&c->who) : i == 7 ? spells(&c->who) : c->pool;
-        letters(c, s, 0x36, y + 11, label(c, i), FIRE);
+        tall_letters(&c->pen, s, 0x36, y + 11, label(c, i), FIRE);
         number(c, s, 0xA0, y + 11, v);
         for (int r = 0; r < 32; r++) fill(s, 200, y + r, i < 6 ? v * 4 : (v + 1) / 2, 1, FIRE + (r < 16 ? r : 31 - r));
     }
     if (c->method != BY_CHANCE)
         for (int i = 0; i < 2; i++) draw_image(s, c->game, c->game->init[0] + c->game->init[1] * 256 + P_SIGNS, i, i ? 0xB3 : 0x8B, c->line * 35 + 0x23);
-    letters(c, s, 0x68, 0x17C, label(c, LABEL_KEEP), FIRE);
-    letters(c, s, 0xB8, 0x17C, label(c, LABEL_REDO), FIRE);
+    tall_letters(&c->pen, s, 0x68, 0x17C, label(c, LABEL_KEEP), FIRE);
+    tall_letters(&c->pen, s, 0xB8, 0x17C, label(c, LABEL_REDO), FIRE);
 }
 
 /* CODE.1 0048:79e7 */
@@ -322,23 +262,23 @@ static void draw_ready(Create *c, Screen *s)
 {
     Person p;
     person_ready(c->game, c->ready, &p);
-    vines(c, s, 0x32, 0, 18, 40, 1);
+    tall_vines(&c->pen, s, 0x32, 0, 18, 40, 1);
     fill(s, 0x88, 0x42, 0x30, 0x60, 0);
-    vines(c, s, 0x32, 0x80, 8, 8, 0);
-    lines(c, s, c->game->art_portrait + p.face, 0x88, 0x42, 2, 0);
-    letters(c, s, 0x19, 0xB7, said(c, T_SHEET_NAME), GOLD);
-    letters(c, s, 0x6E, 0xB7, p.name, GOLD);
-    letters(c, s, 0x19, 0xC6, said(c, T_SHEET_MAGIC), GOLD);
-    letters(c, s, 0x6E, 0xC6, game_tale(c->game, MAGICS + 2 * p.magic), GOLD);
-    letters(c, s, 0x19, 0xD5, said(c, T_SHEET_WEAPON), GOLD);
-    letters(c, s, 0x6E, 0xD5, game_tale(c->game, WEAPONS_AT + 2 * p.weapon), GOLD);
+    tall_vines(&c->pen, s, 0x32, 0x80, 8, 8, 0);
+    tall_lines(&c->pen, s, c->game->art_portrait + p.face, 0x88, 0x42, 2, 0);
+    tall_letters(&c->pen, s, 0x19, 0xB7, said(c, T_SHEET_NAME), GOLD);
+    tall_letters(&c->pen, s, 0x6E, 0xB7, p.name, GOLD);
+    tall_letters(&c->pen, s, 0x19, 0xC6, said(c, T_SHEET_MAGIC), GOLD);
+    tall_letters(&c->pen, s, 0x6E, 0xC6, game_tale(c->game, MAGICS + 2 * p.magic), GOLD);
+    tall_letters(&c->pen, s, 0x19, 0xD5, said(c, T_SHEET_WEAPON), GOLD);
+    tall_letters(&c->pen, s, 0x6E, 0xD5, game_tale(c->game, WEAPONS_AT + 2 * p.weapon), GOLD);
     for (int i = 0; i < 6; i++) {
-        letters(c, s, i > 2 ? 0xB9 : 0x19, 0xF3 + i % 3 * 15, label(c, i), GOLD);
+        tall_letters(&c->pen, s, i > 2 ? 0xB9 : 0x19, 0xF3 + i % 3 * 15, label(c, i), GOLD);
         number(c, s, i > 2 ? 0x118 : 0x78, 0xF3 + i % 3 * 15, p.attribute[i]);
     }
-    letters(c, s, 0x19, 0x12F, label(c, LABEL_HITS), GOLD);
+    tall_letters(&c->pen, s, 0x19, 0x12F, label(c, LABEL_HITS), GOLD);
     number(c, s, 0x78, 0x12F, hits(&p));
-    letters(c, s, 0xB9, 0x12F, label(c, LABEL_SPELLS), GOLD);
+    tall_letters(&c->pen, s, 0xB9, 0x12F, label(c, LABEL_SPELLS), GOLD);
     number(c, s, 0x118, 0x12F, spells(&p));
 }
 
@@ -364,22 +304,22 @@ static void draw_classic(Create *c, Screen *s, uint8_t palette[768])
         for (int i = 0; i < 3; i++) {
             const char *name = game_tale(c->game, ON_TITLE + i * RECORD);
             int x = title_zone[i].col, y = title_zone[i].row * 2;
-            vines(c, s, y, x, 6, 20, 1);
-            letters(c, s, x + (160 - wide(c, name)) / 2, y + 42, name, i == c->at ? GOLD : GREY);
+            tall_vines(&c->pen, s, y, x, 6, 20, 1);
+            tall_letters(&c->pen, s, x + (160 - tall_wide(&c->pen, name)) / 2, y + 42, name, i == c->at ? GOLD : GREY);
         }
         break;
     case STEP_READY: draw_ready(c, s); break;
     case STEP_TOLD: draw_told(c, s); break;
     case STEP_FACE:
         council(c, s, 1);
-        if (c->at >= 0) tell(c, s, game_tale(c->game, ON_FACES + (c->at == 0 ? 1 : c->at == 1 ? 0 : 2) * RECORD), 1, 0, 0x154, TALL_W);
+        if (c->at >= 0) tall_tell(&c->pen, s, game_tale(c->game, ON_FACES + (c->at == 0 ? 1 : c->at == 1 ? 0 : 2) * RECORD), 1, 0, 0x154, TALL_W);
         break;
     case STEP_NAME: {
         council(c, s, 1);
         snprintf(t, sizeof t, "%s%s%s", said(c, T_WHAT_IS), said(c, person_woman(c->game, &c->who) ? T_HER : T_HIS), said(c, T_NAME));
-        letters(c, s, (TALL_W - wide(c, t)) / 2, 0x154, t, GOLD);
-        letters(c, s, 0x50, 0x17C, c->who.name, GOLD);
-        if (c->blink < 0.5) fill(s, 0x50 + wide(c, c->who.name), 0x17C, 2, c->big.h, OUTLINE_BLUE);
+        tall_letters(&c->pen, s, (TALL_W - tall_wide(&c->pen, t)) / 2, 0x154, t, GOLD);
+        tall_letters(&c->pen, s, 0x50, 0x17C, c->who.name, GOLD);
+        if (c->blink < 0.5) fill(s, 0x50 + tall_wide(&c->pen, c->who.name), 0x17C, 2, c->pen.big.h, OUTLINE_BLUE);
         break;
     }
     case STEP_WAY: case STEP_POINTS: /* CODE.1 0048:5ea0: the picture grows dark */
@@ -391,16 +331,16 @@ static void draw_classic(Create *c, Screen *s, uint8_t palette[768])
         if (c->step == STEP_POINTS) { draw_points(c, s); break; }
         for (int i = 0; i < 3; i++) {
             const char *name = game_tale(c->game, ON_WAYS + i * RECORD);
-            letters(c, s, (TALL_W - wide(c, name)) / 2, 0x92 + 0x32 * i, name, i == c->at ? FIRE : BRIGHT);
+            tall_letters(&c->pen, s, (TALL_W - tall_wide(&c->pen, name)) / 2, 0x92 + 0x32 * i, name, i == c->at ? FIRE : BRIGHT);
         }
         break;
     case STEP_WEAPON:
         for (int i = 0; i < 4; i++) art(c, s, P_WEAPONS + i, weapon_at[i][0], weapon_at[i][1]);
-        if (c->at >= 0) tell(c, s, game_tale(c->game, ON_WEAPONS + c->at * RECORD), 1, 0, 5, TALL_W);
+        if (c->at >= 0) tall_tell(&c->pen, s, game_tale(c->game, ON_WEAPONS + c->at * RECORD), 1, 0, 5, TALL_W);
         break;
     case STEP_MAGIC:
         for (int i = 0; i < 4; i++) art(c, s, P_MAGICS + i, magic_at[i][0], magic_at[i][1]);
-        if (c->at >= 0) tell(c, s, game_tale(c->game, ON_MAGICS + c->at * RECORD), 1, 0, 350, TALL_W);
+        if (c->at >= 0) tall_tell(&c->pen, s, game_tale(c->game, ON_MAGICS + c->at * RECORD), 1, 0, 350, TALL_W);
         break;
     }
     /* The original's pointer goes to what the keys chose. */
@@ -491,7 +431,7 @@ static void draw_sheet(Create *c, Screen *s)
     frame_draw(s, g, 0, 0, 40, 25, 61);
     frame_draw(s, g, 12, 12, 8, 8, 7);
     fill(s, 20, 20, 48, 48, 0);
-    lines(c, s, g->art_portrait + p->face, 20, 20, 1, 0);
+    tall_lines(&c->pen, s, g->art_portrait + p->face, 20, 20, 1, 0);
     draw_image(s, g, SHEET_ARROWS, 7, 9, 74);
     draw_image(s, g, SHEET_ARROWS, 3, 63, 74);
     snprintf(t, sizeof t, "%d/%d", p->face + 1, g->face_count);
@@ -570,6 +510,7 @@ static void choose(Create *c)
     switch (c->step) {
     case STEP_TITLE:
         if (c->at == 0) c->result = CREATE_RESTORE;
+        else if (c->at == 1 && c->titled) sheet(c);
         else if (c->at == 1) tell_page(c, TELL_COUNCIL);
         else { c->ready = 0; go(c, STEP_READY); }
         break;
@@ -621,7 +562,8 @@ static void sheet_do(Create *c)
 
 static void sheet_key(Create *c, int key)
 {
-    if (key == KEY_ESCAPE) c->result = CREATE_LEFT;
+    if (key == KEY_ESCAPE && c->titled) create_title(c);
+    else if (key == KEY_ESCAPE) c->result = CREATE_LEFT;
     else if (key == KEY_ENTER) sheet_do(c);
     else if (key == KEY_UP || key == KEY_BEFORE) c->at = (c->at + ITEMS - 1) % ITEMS;
     else if (key == KEY_DOWN || key == KEY_NEXT) c->at = (c->at + 1) % ITEMS;
@@ -689,6 +631,7 @@ void create_key(Create *c, int key)
 
 void create_type(Create *c, const char *text)
 {
+    if (c->fresh) return;
     int sheet = c->step == STEP_SHEET;
     if (sheet && isalpha((unsigned char)*text)) c->at = I_NAME; /* wherever the mouse is */
     if (c->step != STEP_NAME && !(sheet && c->at == I_NAME)) return;
@@ -697,7 +640,7 @@ void create_type(Create *c, const char *text)
         if (*text < ' ' || *text > '~' || strchr("*@%^!\\", *text) || (*text == ' ' && !n) || n + 1 >= sizeof c->who.name) continue; /* those mean something in what people say */
         c->who.name[n] = *text;
         c->who.name[n + 1] = 0;
-        if (sheet ? hud_text_width(c->hud, c->who.name) > 172 : wide(c, c->who.name) >= 0xA5) c->who.name[n] = 0;
+        if (sheet ? hud_text_width(c->hud, c->who.name) > 172 : tall_wide(&c->pen, c->who.name) >= 0xA5) c->who.name[n] = 0;
     }
 }
 
@@ -744,6 +687,7 @@ void create_click(Create *c, int right)
 
 void create_tick(Create *c, double dt)
 {
+    c->fresh = 0;
     if ((c->blink += dt) >= 1) c->blink = 0;
     if (c->step == STEP_TOLD && (c->left -= dt) <= 0) next_page(c);
 }
@@ -758,6 +702,22 @@ void create_draw(Create *c, Screen *s, uint8_t palette[768])
     else draw_sheet(c, s);
 }
 
+/* Modern's one sheet */
+static void sheet(Create *c)
+{
+    memset(&c->who, 0, sizeof c->who);
+    c->classic = 0;
+    c->fresh = 1;
+    c->x = c->y = -1;
+    c->pointing = 0;
+    c->step = STEP_SHEET;
+    c->at = I_NAME;
+    c->who.face = (uint8_t)chance(&c->seed, c->game->face_count);
+    c->who.magic = SORCERY;
+    c->method = BY_BOTH;
+    roll(c);
+}
+
 int create_open(Create *c, Game *g, const Hud *hud, int classic, uint32_t seed)
 {
     memset(c, 0, sizeof *c);
@@ -766,15 +726,10 @@ int create_open(Create *c, Game *g, const Hud *hud, int classic, uint32_t seed)
     c->classic = classic;
     c->seed = seed;
     c->x = c->y = -1;
-    if (font_load(&g->res, 0, &c->big, c->big_w)) return -1;
+    if (tall_open(&c->pen, g, 0)) return -1;
     if (classic) { go(c, STEP_TITLE); return 0; }
-    c->step = STEP_SHEET;
-    c->at = I_NAME;
-    c->who.face = (uint8_t)chance(&c->seed, g->face_count);
-    c->who.magic = SORCERY;
-    c->method = BY_BOTH;
-    roll(c);
+    sheet(c);
     return 0;
 }
 
-void create_close(Create *c) { image_free(&c->big); }
+void create_close(Create *c) { tall_close(&c->pen); }

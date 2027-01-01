@@ -11,8 +11,8 @@ enum { TEXT_NO_POINTS = 0x29, TEXT_HANDS_UNDER = 0x71, TEXT_CLASS = 0x2A, TEXT_D
        TEXT_NO_SPELLS = 0x61, TEXT_WEAPONS = 0x62, TEXT_WEAPONS_MORE = 0x63, TEXT_WEAPONS_LOST = 0x64, TEXT_MAGIC = 0x65,
        TEXT_MAGIC_MORE = 0x66, TEXT_MAGIC_LOST = 0x67, TEXT_FORGOT = 0x68, TEXT_NO_FLASK = 0x6C, TEXT_NO_WALL_ROOM = 0x6A,
        TEXT_MEND = 0x6D, TEXT_CREATED = 0x6E, TEXT_NO_GATEWAY = 0x6F, TEXT_GAIN = 0x7B, TEXT_LOSE = 0x7C, TEXT_NO_CREATURE = 0x89,
-       TEXT_RAGE_MORE = 0x92, TEXT_KANO_WALL = 0x93, TEXT_EBON = 0x90 };
-enum { HALF_STAFF = 216, STAFF = 218, STAFF_STORY = 32 };
+       TEXT_RAGE_MORE = 0x92, TEXT_KANO_WALL = 0x93, TEXT_EBON = 0x90, TEXT_NOT_TO_SUMMON = 0x8E };
+enum { NECKLACE = 89, WARMONGER = 100, HALF_STAFF = 216, STAFF = 218, WITCH_SKULL = 247 };
 
 /* INIT: 40 costs, 40 x 3 dice, 40 x 9 letters. */
 enum { INIT_COST = 0xA4F, INIT_DICE = 0xA77, INIT_SIGNS = 0xAEF };
@@ -606,6 +606,55 @@ int item_usable(const World *w, int item)
 
 static int strike_power(World *w, int item) { int b = info(w, item)[7]; return dice(w, (b >> 4) + 1, (b & 15) + 1); }
 
+static int held(const World *w, int type)
+{
+    for (int i = SLOT_RIGHT; i <= SLOT_LEFT; i++) if (w->pack[i] >= 0 && w->item[w->pack[i]].type == type) return 1;
+    return 0;
+}
+
+/* CODE.2 1f74:225f: the Staff summons whoever the thing in the other hand belongs to. */
+static void summon(World *w)
+{
+    static const struct { uint8_t type, story, ending; } by[3] = { { WITCH_SKULL, 4, ENDING_WITCH }, { WARMONGER, 5, ENDING_BOREL }, { NECKLACE, 3, ENDING_MAGIC } };
+    for (int i = 0; i < 3; i++)
+        if (held(w, by[i].type)) {
+            w->story.var[STAFF_STORY] = by[i].story;
+            w->ending = by[i].ending;
+            talk_start(w, TALK_WEAVER, -1);
+            return;
+        }
+    rules_text(w, TEXT_NOT_TO_SUMMON, NULL);
+}
+
+/* CODE.2 0048:003e and 11d5: Borel took WarMonger and the Staff; Shadow Weaver left what she wore, and two ways out. */
+void magic_after_borel(World *w)
+{
+    enum { ROBES_ROW = 21, ROBES_COL = 31, WAYS_OUT = 39 };
+    static const uint8_t left[3] = { 188, 189, 41 };
+    for (int i = 0; i < PACK_MAX; i++) { /* the original empties both hands, where they are */
+        int it = w->pack[i], type = it < 0 ? -1 : w->item[it].type;
+        if (type != STAFF && !(type == WARMONGER && (i == SLOT_RIGHT || i == SLOT_LEFT))) continue;
+        rules_free_item(w, it);
+        w->pack[i] = -1;
+    }
+    rules_script(w, WAYS_OUT);
+    Level *lv = world_level(w);
+    int there = ROBES_ROW < lv->h && ROBES_COL < lv->w && level_walkable(lv, ROBES_ROW, ROBES_COL);
+    for (int i = 0; i < 3; i++) {
+        int it = rules_new_item(w, left[i]);
+        if (it >= 0) rules_put_item(w, w->no, there ? ROBES_ROW : w->row, there ? ROBES_COL : w->col, it);
+    }
+    for (int i = 0; i < w->fight.count; i++) {
+        Creature *c = &w->fight.c[i];
+        if (c->live && c->level == w->no && c->id == TALK_WEAVER) creature_vanish(w, c);
+    }
+    hero_learn(w, 600000);
+    w->say[0] = 0; /* the original says nothing of it */
+    w->story.var[AFTER_BOREL] = 1;
+    w->dirty = 1;
+    talk_start(w, TALK_PALIMPSEST, -1);
+}
+
 /* CODE.2 1f74:1a20 and 1f74:1d06, by the effect number in the object's record. */
 int magic_power(World *w, int slot)
 {
@@ -617,6 +666,7 @@ int magic_power(World *w, int slot)
         if (w->no == 19) { rules_text(w, TEXT_EBON, NULL); return 0; }
         if (w->no >= 33 && w->no <= 35) { talk_start(w, TALK_PALIMPSEST, -1); return 0; }
         return 2;
+    case 94: summon(w); return 0;
     case 81: talk_start(w, TALK_RUKN, -1); return 0;
     case 82: talk_start(w, TALK_WARMONGER, -1); return 0;
     case 83: case 84: case 85: case 86: case 87: case 88: case 89: case 90: talk_start(w, TALK_SKULLS + fx - 83, -1); return 0;

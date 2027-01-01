@@ -3,6 +3,7 @@
 #ifndef WORLD_H
 #define WORLD_H
 #include "effects.h"
+#include "ending.h"
 #include "game.h"
 #include "gear.h"
 #include "magic.h"
@@ -40,6 +41,7 @@ typedef struct World {
     int tx, ty, stride;          /* not saved: where the floor was last felt, and units walked since */
     int effect, effect_row, effect_col; /* not saved: the picture effect to show now, and the square of a flash */
     int effect_who;              /* not saved: whose picture it is: 0 the hero, -1 somebody not there, else a creature and one */
+    int ending;                  /* not saved: an ENDING_ value to show once nobody is talking */
     int warned;                  /* not saved: which floor the hero was told about */
     int bumped, heavy;           /* not saved: clock ticks until a push counts again; the hero is pushing a pillar */
     Talk talk;                   /* not saved */

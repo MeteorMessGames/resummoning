@@ -19,6 +19,8 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
 | `src/rules.h` | what the rules files share |
 | `src/hud.c` | the original's stone panel, drawn into 320x200 pixels |
 | `src/ui.c` | the item being carried, at any size |
+| `src/tall.c` | the large lettering, vines and pictures of the original's 320 by 400 screens, for `create.c` and `ending.c` |
+| `src/ending.c` | the three endings and The End: each is worked out as a list of frames when it starts, then played |
 | `src/effects.c` | the original's picture effects, drawn over the last view while the game waits: a fall, the altar, spheres, and what people do in conversations |
 | `src/frame.c` | menus and boxes from the original's art: vine frame, black glass, blue outline |
 | `src/main.c` | window, input, walking, routes, camera, menus, everything on screen |
@@ -38,6 +40,7 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
 - `World.hx, hy` is the hero's exact place in the original's units; `stand` in `main.c` keeps it
   current. See Places in `original-rules.md`.
 - Build for Windows too before calling a change done: its headers reserve names such as `near` and `far`.
+- Modern slips round a wall's corner beside an opening (`round_corner` in `main.c`), up to half a square sideways; Classic stops.
 - Classic moves in ticks; Modern moves smoothly with the same rules clock underneath. In `main.c`, `drawn` and `pose`
   give a creature's place and picture between its turns; the rules and hits use the real place.
 - `world_tick` is two of the original's clock ticks. `hero_turn` runs every `hero_delay` clock ticks.

@@ -7,7 +7,8 @@ enum { STORY_VARS = 98, STORY_KINDS = 128, HERO_NAME = 26, TOPICS = 6, TALK_LEN 
 enum { NPC_MET = 1, NPC_DEAD = 2, NPC_SILENT = 4 /* turned against the hero */ };
 
 /* Those who speak without being there, by their number in NPC. The eight skulls follow TALK_SKULLS. */
-enum { TALK_RUKN = 48, TALK_WARMONGER = 70, TALK_SKULLS = 72, TALK_WEAVER = 121, TALK_PALIMPSEST = 125 };
+enum { TALK_RUKN = 48, TALK_WARMONGER = 70, TALK_SKULLS = 72, TALK_WEAVER = 121, TALK_PALIMPSEST = 125, TALK_GUARDS };
+enum { STAFF_STORY = 32, AFTER_BOREL = 34 }; /* variables. The Staff's: 1 and 2 mended, 3 to 5 used */
 
 /* What conversations remember. Kept in saves as it is: only ever add to the end. */
 typedef struct {

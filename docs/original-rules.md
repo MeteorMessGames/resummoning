@@ -130,6 +130,8 @@ kind of level is header word 11. Levitation keeps the hero from all of it.
 - Sewage (floor picture 0x1B, levels 33 to 35): tiles 0x1B to 0x1E are 1 to 4 deep. The hero sinks by DS:0794 pixels and loses feet, legs, body
   and head from sight (1f74:2d13). From 3 on no weapon, throw or spell works, only bare hands (TEXT 0x70 to 0x73). At 4 one step in four and
   each beat hurt for 1. What falls in is lost, except on a plate; the hero may not drop things (0048:4b45, TEXT 0x72).
+- Up a ladder (0048:4476) and down stairs the right way (47c4) a picture plays first (27b6:3803): 24 steps of 5 ticks, no hands if the hero is
+  invisible.
 - An open pit does 4d5 to whoever falls in. Stairs down (0x25) do too, unless the hero comes facing right, down and right, or down.
 
 ## Spheres and seals
@@ -168,5 +170,10 @@ Read from the code, not compared in DOSBox. The pictures are 16 programs in segm
   The palimpsest (34) does nothing on level 19 and on levels 33 to 35 the hero only says so.
 - 1f74:1034, spell 19: a half of the Staff (216, 217) in each hand becomes 218, with 20 sorcery practice, picture 9, variable 32 = 1; Shadow Weaver speaks.
 - 1f74:225f, the Staff (94): needs in a hand 247 (variable 32 = 4, ending F), 100 (5, G) or 89 (3, E), else TEXT 0x8E. Shadow Weaver speaks, then 0048:000b
-  leaves for the endings in CODE.1. After G the original comes back to CODE.2 as 'Z': variable 34 = 1, the palimpsest speaks (125), and a
-  guard's first turn starts talk 126 (0048:c281), whose action 33 is the last ending.
+  leaves for the endings in CODE.1. After G the original comes back to CODE.2 as 'Z': what the hands held is gone, level script 0x27
+  opens two ways out, objects 188, 189 and 41 lie at row 21, column 31, Shadow Weaver is gone, 600000 experience, variable 34 = 1, and the
+  palimpsest speaks (125). From then on each arrival through a teleporter starts talk 126 (0048:c281). It wants 188 on the body, 189 on the
+  head and 41 on the feet; then action 33 (1f74:6929) shows The End and never comes back. Otherwise variable 33 = 1, which nothing clears: that
+  game can no longer be won.
+- The endings (CODE.1 0048:bacf; E a01d, F ac34, G b4a2) use the eighth set of colours in COLORS. Their lettering is moved from colours 50 to c0
+  first (5df4). The time meant for reading the line at the end of a battle (961a) never passes, a mistake. Steps: `src/ending.c`.

@@ -324,6 +324,14 @@ void world_floor_beat(World *w)
     if (lv->art[11] == KIND_BURNING && !w->story.aloft) burn(w); /* whatever the square */
 }
 
+/* CODE.2 0048:4476 and 47c4: up a ladder, or down stairs the right way. */
+static void climb(World *w, const Square *s)
+{
+    int up = (s->flags & SQ_THING) != 0;
+    w->effect = hero_unseen(w) ? (up ? EFFECT_UP_UNSEEN : EFFECT_DOWN_UNSEEN) : up ? EFFECT_UP : EFFECT_DOWN;
+    follow_link(w, s);
+}
+
 /* CODE.2 0048:4529: down a pit, or down stairs from the wrong side. */
 static void fall(World *w, const Square *s)
 {
@@ -352,6 +360,7 @@ static void arrive(World *w)
         w->dirty = 1;
         weigh(w, r, c, HERO_WEIGHT);
         tread(w, r, c);
+        if (w->story.var[AFTER_BOREL]) talk_start(w, TALK_GUARDS, -1); /* CODE.2 0048:c281 */
     }
 }
 
@@ -568,9 +577,10 @@ int world_push(World *w, int row, int col, int dr, int dc)
     int t = lv->tile[row][col];
     if (!(s->flags & SQ_LINK)) return 0;
     int axis = t < 0x11 ? arch_axis(t) : 0;
-    if ((axis == 1 && dr) || (axis == 2 && dc) || (s->flags & SQ_THING)) { follow_link(w, s); return 1; }
+    if (s->flags & SQ_THING) { climb(w, s); return 1; }
+    if ((axis == 1 && dr) || (axis == 2 && dc)) { follow_link(w, s); return 1; }
     /* CODE.2 0048:4697: the stairs go down for a hero facing right, down and right, or down; else it is a fall. */
-    if (t == 0x25 && !w->story.aloft) { if (w->facing >= 1 && w->facing <= 3) follow_link(w, s); else fall(w, s); return 1; }
+    if (t == 0x25 && !w->story.aloft) { if (w->facing >= 1 && w->facing <= 3) climb(w, s); else fall(w, s); return 1; }
     return 0;
 }
 
@@ -621,7 +631,8 @@ void world_use(World *w, int row, int col)
         const char *p = (const char *)lv->text, *end = p + lv->text_len;
         for (; n > 0 && p < end; n--) p += strnlen(p, (size_t)(end - p)) + 1;
         if (p < end) snprintf(w->say, sizeof w->say, "%.*s", (int)strnlen(p, (size_t)(end - p)), p);
-    } else if (kind == USE_LADDER || kind == USE_ARCH) {
+    } else if (kind == USE_LADDER) climb(w, s);
+    else if (kind == USE_ARCH) {
         follow_link(w, s);
     } else if (kind == USE_LEVER) {
         if (!(s->flags & SQ_ACTIVE) || !(s->flags & SQ_PLATE)) { rules_text(w, TEXT_LEVER_STUCK, NULL); return; }

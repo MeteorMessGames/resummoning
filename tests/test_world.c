@@ -543,7 +543,17 @@ static void test_floors(Game *g)
     w.effect = 0;
     fresh(3, 19, 3);
     w.facing = 2;
-    CHECK(world_push(&w, 19, 4, 0, 1) && w.no != 3 && w.magic.health == 2000 && !w.effect);
+    CHECK(world_push(&w, 19, 4, 0, 1) && w.no != 3 && w.magic.health == 2000 && w.effect == EFFECT_DOWN && effect_ticks(EFFECT_DOWN) == 120);
+    w.effect = 0;
+    for (int i = 0, n = 0; i < world_level(&w)->thing_count && !n; i++) { /* and up a ladder, unseen */
+        Thing t = world_level(&w)->things[i];
+        if (t.kind != THING_LADDER) continue;
+        int from = w.no;
+        w.magic.timer[T_INVISIBLE] = 5;
+        CHECK(world_push(&w, t.row, t.col, 0, 0) && w.no != from && w.effect == EFFECT_UP_UNSEEN && effect_ticks(w.effect) == 120);
+        w.magic.timer[T_INVISIBLE] = w.effect = 0;
+        n = 1;
+    }
     fresh(3, 19, 5);
     w.facing = 6;
     CHECK(world_push(&w, 19, 4, 0, -1) && w.no != 3 && w.magic.health < 2000);
@@ -778,6 +788,22 @@ static void test_create(Game *g, const char *path)
     }
     Hud hud;
     CHECK(hud_open(&hud, g) == 0);
+    Create t; /* Modern after a bad ending */
+    CHECK(create_open(&t, g, &hud, 0, 7) == 0);
+    create_title(&t);
+    CHECK(t.step == STEP_TITLE && create_height(&t) == TALL_H);
+    create_key(&t, 'c');
+    CHECK(t.step == STEP_SHEET && !t.classic && !t.result && create_height(&t) == SHEET_H);
+    create_type(&t, "c");
+    CHECK(!t.who.name[0]);
+    create_tick(&t, 0.01);
+    create_type(&t, "A");
+    CHECK(!strcmp(t.who.name, "A"));
+    create_key(&t, KEY_ESCAPE);
+    CHECK(t.step == STEP_TITLE && !t.result);
+    create_key(&t, 'r');
+    CHECK(t.result == CREATE_RESTORE);
+    create_close(&t);
     for (int run = 0; run < 24; run++) {
         Create c;
         int classic = run < 12, magic = run % 4, weapon = (run / 2) % 4;
@@ -890,6 +916,70 @@ static int show_of(World *w, int id, int who)
 }
 
 /* Pictures in the middle of a talk, and talks begun by things. */
+static int items_at(World *w, int row, int col, int type)
+{
+    int n = 0;
+    for (int i = world_level(w)->sq[row][col].items; i >= 0; i = w->item[i].next) n += w->item[i].type == type;
+    return n;
+}
+
+/* The Staff used, the three endings, and the game after Borel's. */
+static void test_endings(Game *g)
+{
+    static World w;
+    static const struct { uint8_t with, story, ending; } by[] = { { 89, 3, ENDING_MAGIC }, { 247, 4, ENDING_WITCH }, { 100, 5, ENDING_BOREL } };
+    static uint8_t px[TALL_W * TALL_H], palette[768];
+    for (int which = ENDING_MAGIC; which <= ENDING_LAST; which++)
+        for (int classic = 0; classic < 2; classic++) {
+            Ending e;
+            CHECK(!ending_open(&e, g, which, classic));
+            Screen s = { TALL_W, ending_height(&e), px };
+            double all = 0;
+            for (int n = 0; !e.over && all < 5000; n++, all += 0.5) { if (n % 16 == 0) ending_draw(&e, &s, palette); ending_tick(&e, 0.5); }
+            CHECK(e.over && all > 20 * 18 && all < 120 * 18);
+            ending_close(&e);
+            CHECK(!ending_open(&e, g, which, classic));
+            for (all = 0; !e.over && all < 5000; all += 0.5) { ending_skip(&e); if (!e.over) ending_tick(&e, 0.5); }
+            CHECK(e.over && all < 20 * 18);
+            ending_close(&e);
+        }
+    CHECK(world_open(&w, g) == 0);
+    world_go(&w, 40, 22, 31);
+    CHECK(hold(&w, SLOT_RIGHT, 218) && hold(&w, SLOT_LEFT, 1));
+    CHECK(!magic_power(&w, SLOT_RIGHT) && !w.ending && !w.talk.show && w.say[0]);
+    for (int i = 0; i < 3; i++) {
+        hold(&w, SLOT_LEFT, by[i].with);
+        CHECK(!magic_power(&w, SLOT_RIGHT) && w.ending == by[i].ending && w.story.var[STAFF_STORY] == by[i].story && w.talk.id == TALK_WEAVER && w.talk.show);
+        be_quiet(&w);
+        if (i < 2) w.ending = 0;
+    }
+    CHECK(w.ending == ENDING_BOREL); /* it waits for the window, not for the rules */
+    w.ending = 0;
+    int weaver = 0;
+    for (int i = 0; i < w.fight.count; i++) weaver += w.fight.c[i].live && w.fight.c[i].level == 40 && w.fight.c[i].id == TALK_WEAVER;
+    CHECK(weaver == 1);
+    CHECK(!(world_level(&w)->sq[24][26].flags & SQ_ACTIVE) && !(world_level(&w)->sq[24][36].flags & SQ_ACTIVE));
+    magic_after_borel(&w);
+    CHECK(w.pack[SLOT_RIGHT] < 0 && w.pack[SLOT_LEFT] < 0 && in_pack(&w, 218) < 0 && in_pack(&w, 100) < 0);
+    for (int i = 0; i < w.fight.count; i++) CHECK(!(w.fight.c[i].live && w.fight.c[i].level == 40 && w.fight.c[i].id == TALK_WEAVER));
+    CHECK(items_at(&w, 21, 31, 188) == 1 && items_at(&w, 21, 31, 189) == 1 && items_at(&w, 21, 31, 41) == 1);
+    CHECK((world_level(&w)->sq[24][26].flags & SQ_ACTIVE) && (world_level(&w)->sq[24][36].flags & SQ_ACTIVE));
+    CHECK(w.talk.id == TALK_PALIMPSEST && w.talk.show);
+    be_quiet(&w);
+    CHECK(w.story.var[AFTER_BOREL] == 2 && !w.ending);
+    world_enter(&w, 24, 26); /* the way out, as oneself */
+    CHECK(w.moved && w.talk.show && w.talk.id == TALK_GUARDS);
+    be_quiet(&w);
+    CHECK(!w.ending && w.story.var[33] == 1);
+    w.story.var[33] = 0;
+    for (int i = 0; i < PACK_MAX; i++) w.pack[i] = -1;
+    for (int i = 0; i < 3; i++) CHECK(hold(&w, i, (int[]){ 188, 189, 41 }[i]) && world_wear(&w, i)); /* dressed as Shadow Weaver */
+    talk_start(&w, TALK_GUARDS, -1);
+    listen(&w);
+    CHECK(!w.talk.show && w.ending == ENDING_LAST && w.story.var[33] == 0);
+    world_close(&w);
+}
+
 static void test_shows(Game *g)
 {
     static World w;
@@ -1106,7 +1196,7 @@ int main(int argc, char **argv)
     game_close(&g);
     }
     if (part != 1 && !game_open(&g, argv[1])) {
-        if (part != 3) { test_talk(&g); test_shows(&g); test_magic(&g); test_speed(&g); test_rocks(&g, path); test_gear(&g, path); test_floors(&g); test_quest(&g, path); test_create(&g, path); }
+        if (part != 3) { test_talk(&g); test_shows(&g); test_endings(&g); test_magic(&g); test_speed(&g); test_rocks(&g, path); test_gear(&g, path); test_floors(&g); test_quest(&g, path); test_create(&g, path); }
         if (part != 2) test_fight(&g);
         game_close(&g);
     }
