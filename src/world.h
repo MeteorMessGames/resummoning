@@ -50,6 +50,7 @@ typedef struct World {
     int dirty;                   /* walls or gates changed: light the level again */
     double played;               /* seconds played, over every session */
     char say[512];               /* message for the player; empty when read */
+    char broke[96];              /* not saved: "Your ... breaks", which Modern keeps in sight; empty when read */
 } World;
 
 int world_open(World *w, Game *g);              /* 0 on success */

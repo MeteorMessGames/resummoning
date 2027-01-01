@@ -75,6 +75,7 @@ typedef struct {
     int mx, my;                           /* mouse, in window pixels */
     char toast[512], page[512];           /* passing message; sign being read */
     double toast_left;
+    int toast_held;                       /* what the rules say next may not take its place */
     int keep;                             /* write saves and settings */
     int quit;
     int target, target_button;            /* creature being fought (Modern), or -1, and which attack */
@@ -164,6 +165,7 @@ static void toast(App *a, const char *s)
 {
     snprintf(a->toast, sizeof a->toast, "%s", s);
     a->toast_left = 2.5 + (double)strlen(s) * 0.05;
+    a->toast_held = 0;
 }
 
 static int save_game(App *a, const char *name)
@@ -323,7 +325,10 @@ static void settle(App *a)
         place(a);
         if (new_level) save_game(a, "auto.sav");
     } else if (w->dirty) relight(a);
-    if (w->say[0]) { toast(a, w->say); w->say[0] = 0; }
+    /* The original writes over its one line at once, so a broken weapon goes unseen in a fight. Modern holds that message. */
+    if (w->broke[0] && !a->classic) { toast(a, w->broke); a->toast_held = 1; }
+    else if (w->say[0] && !(a->toast_held && a->toast_left > 0)) toast(a, w->say);
+    w->broke[0] = w->say[0] = 0;
 }
 
 static const World *walls_of; /* for open_square() */

@@ -47,7 +47,8 @@ a quarter more with the weapon class the creature is weak to, + strength - 10, l
 ## Wear
 New weapons last weight * 250 (kind 10: 6000), body armour 7500, others OBJECTS byte 9. Types 99, 100 and
 191 last for ever (30000). Special weapons 114 to 123 hold spell charges. The Rusted Blade (99)
-becomes WarMonger (100) after 250 damage.
+becomes WarMonger (100) after 250 damage. A hit takes three times its damage off (1f74:317a). The only text about it is 0x8A,
+"Your %s breaks", on the one message line, so the next message takes its place; Modern holds it for its full time.
 
 ## Item effects (OBJECTS byte 12)
 | Effect | Does |

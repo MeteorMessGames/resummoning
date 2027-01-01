@@ -337,6 +337,7 @@ static void weapon_breaks(World *w, int slot)
     char name[80];
     item_name(w, w->pack[slot], name, sizeof name);
     rules_text(w, TEXT_BREAKS, name);
+    snprintf(w->broke, sizeof w->broke, "%.95s", w->say);
     rules_free_item(w, w->pack[slot]);
     w->pack[slot] = -1;
 }

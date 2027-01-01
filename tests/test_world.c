@@ -324,6 +324,20 @@ static void test_fight(Game *g)
     for (int i = w.levels[1]->sq[r][k].items; i >= 0; i = w.item[i].next) found |= i == drop;
     CHECK(found);
     CHECK(w.item[w.pack[SLOT_RIGHT]].charges < 1000);
+    { /* a worn-out weapon breaks, and says so even when the same blow kills */
+        int old = w.pack[SLOT_RIGHT];
+        Creature was = *c;
+        CHECK(!w.broke[0]);
+        w.pack[SLOT_RIGHT] = (int16_t)rules_new_item(&w, 97);
+        w.item[w.pack[SLOT_RIGHT]].charges = 1;
+        c->live = 1;
+        c->hp = 1;
+        for (int i = 0; i < 5000 && w.pack[SLOT_RIGHT] >= 0; i++) { if (attack_near(&w, merc)) hero_attack(&w, 0, 0, merc); world_tick(&w); }
+        CHECK(w.pack[SLOT_RIGHT] < 0 && c->hp <= 0 && !strcmp(w.broke, "Your Falchion breaks"));
+        w.broke[0] = 0;
+        w.pack[SLOT_RIGHT] = (int16_t)old;
+        *c = was;
+    }
     /* People are left alone. */
     low = f->c[person].hp;
     w.small_pack = 1;
