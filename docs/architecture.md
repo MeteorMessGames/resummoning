@@ -19,6 +19,7 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
 | `src/rules.h` | what the rules files share |
 | `src/hud.c` | the original's stone panel, drawn into 320x200 pixels |
 | `src/ui.c` | the item being carried, at any size |
+| `src/letters.c` | the lettering of Modern's conversations: pen strokes drawn by hand after the original's, sharp at any size |
 | `src/tall.c` | the large lettering, vines and pictures of the original's 320 by 400 screens, for `create.c` and `ending.c` |
 | `src/ending.c` | the three endings and The End: each is worked out as a list of frames when it starts, then played |
 | `src/effects.c` | the original's picture effects, drawn over the last view while the game waits: a fall, the altar, spheres, and what people do in conversations |

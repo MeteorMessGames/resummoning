@@ -3,6 +3,7 @@
 #include "create.h"
 #include "ogsave.h"
 #include "rules.h"
+#include "letters.h"
 #include "ui.h"
 #include <ctype.h>
 #include "frame.h"
@@ -35,6 +36,10 @@ enum { MAX_ZOOM = 16 };
 typedef struct { int16_t x, y, from_x, from_y; float left, len; uint8_t frame, from_frame; } Glide;
 
 enum { QUICK = 4 };
+
+/* Something to draw smoothly on a plate, in the plate's pixels. */
+enum { FINE_WORDS, FINE_BOX, FINE_MAX = 8 };
+typedef struct { int what, x, y, w, h, tint; char words[128]; } Fine;
 
 typedef struct {
     Game game;
@@ -114,6 +119,10 @@ typedef struct {
     SDL_Texture *tex;
     Screen scr, plate;
     int plate_size;
+    Fine *fine;                           /* what goes on the plate smoothly */
+    int fines, fine_room, fine_scale;     /* size the smooth pictures and letters below were made for */
+    int letter_w, letter_h;
+    Ink *letter[128];
     uint8_t *under;                       /* the last view, for effects to go over */
 } App;
 
@@ -1353,6 +1362,107 @@ static void plate_show(App *a, int x, int y, int k)
     SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
     SDL_RenderCopy(a->ren, t, NULL, &(SDL_Rect){ x, y, s->w * k, s->h * k });
     SDL_DestroyTexture(t);
+}
+
+/* ---- Smooth pictures and lettering on a plate: Modern's conversations ---- */
+
+static void fine_forget(App *a)
+{
+    for (int i = 0; i < 128; i++) { free(a->letter[i]); a->letter[i] = NULL; }
+}
+
+static void fine_add(App *a, Fine f)
+{
+    if (a->fines == a->fine_room) {
+        int room = a->fine_room ? a->fine_room * 2 : 256;
+        Fine *more = realloc(a->fine, sizeof *more * room);
+        if (!more) return;
+        a->fine = more;
+        a->fine_room = room;
+    }
+    a->fine[a->fines++] = f;
+}
+
+typedef struct { uint32_t *px; int w, h; } Canvas;
+
+static void fine_dot(const Canvas *c, int x, int y, uint32_t colour, int much)
+{
+    if (x < 0 || y < 0 || x >= c->w || y >= c->h || much <= 0) return;
+    uint32_t *p = c->px + (size_t)y * c->w + x, old = *p, out = old & 0xFF000000u;
+    for (int i = 0; i < 24; i += 8) {
+        int from = old >> i & 255, to = colour >> i & 255;
+        out |= (uint32_t)(from + (to - from) * much / 255) << i;
+    }
+    *p = out;
+}
+
+/* edge: the dark round the letters, drawn for all of them before any ink */
+static void fine_words(App *a, const Canvas *c, const Fine *f, int edge)
+{
+    float k = a->fine_scale * LETTER_SIZE, x0 = (float)f->x * a->fine_scale;
+    for (const char *t = f->words; *t; x0 += letter_wide((unsigned char)*t) * k, t++) {
+        int n = (unsigned char)*t < 128 ? *t : '?';
+        if (n == ' ') continue;
+        if (!a->letter[n]) a->letter[n] = letter_draw(n, k, &a->letter_w, &a->letter_h);
+        if (!a->letter[n]) continue;
+        int left = (int)floorf(x0 - LETTER_LEFT * k + 0.5f), top = (int)floorf(f->y * a->fine_scale - k + 0.5f);
+        for (int y = 0; y < a->letter_h; y++) {
+            int down = y * 255 / a->letter_h, v = 190 - down / 5;
+            uint32_t ink = f->tint == TINT_GREY ? (uint32_t)(v << 16 | v << 8 | v) : (uint32_t)((255 - down / 10) << 16 | (232 - down / 4) << 8 | (120 - down / 2 < 0 ? 0 : 120 - down / 2));
+            for (int x = 0; x < a->letter_w; x++) {
+                Ink i = a->letter[n][y * a->letter_w + x];
+                fine_dot(c, left + x, top + y, edge ? 0x1C1004 : ink, edge ? i.edge * 4 / 5 : i.ink);
+            }
+        }
+    }
+}
+
+static void fine_box(App *a, const Canvas *c, const Fine *f)
+{
+    const uint8_t *p = a->game.palette + OUTLINE_BLUE * 3;
+    uint32_t blue = (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+    float k = (float)a->fine_scale, r = 3 * k, mx = (f->x + f->w / 2.0f) * k, my = (f->y + f->h / 2.0f) * k, hw = (f->w - 1) * k / 2 - r, hh = (f->h - 1) * k / 2 - r;
+    for (int y = f->y * (int)k; y < (f->y + f->h) * (int)k; y++)
+        for (int x = f->x * (int)k; x < (f->x + f->w) * (int)k; x++) {
+            float dx = fabsf(x + 0.5f - mx) - hw, dy = fabsf(y + 0.5f - my) - hh;
+            float d = (dx > 0 && dy > 0 ? sqrtf(dx * dx + dy * dy) : dx > dy ? dx : dy) - r, v = k * 0.4f + 0.5f - fabsf(d);
+            fine_dot(c, x, y, blue, v <= 0 ? 0 : v >= 1 ? 255 : (int)(v * 255));
+        }
+}
+
+/* The plate with the smooth things on it, each of its pixels k x k on the window. */
+static void fine_show(App *a, int x, int y, int k)
+{
+    const Screen *s = &a->plate;
+    int z = k < FINE_MAX ? k : FINE_MAX, pitch;
+    if (z != a->fine_scale) { fine_forget(a); a->fine_scale = z; }
+    Canvas c = { NULL, s->w * z, s->h * z };
+    void *to;
+    SDL_Texture *t = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, c.w, c.h);
+    c.px = malloc(sizeof *c.px * c.w * c.h);
+    if (t && c.px) {
+        for (int r = 0; r < c.h; r++)
+            for (int i = 0; i < c.w; i++) {
+                int v = s->px[r / z * s->w + i / z];
+                const uint8_t *p = a->game.palette + v * 3;
+                c.px[r * c.w + i] = v == CLEAR ? 0 : 0xFF000000u | (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+            }
+        for (int pass = 0; pass < 3; pass++)
+            for (int i = 0; i < a->fines; i++) {
+                const Fine *f = a->fine + i;
+                if (f->what == FINE_WORDS) { if (pass) fine_words(a, &c, f, pass == 1); }
+                else if (!pass) fine_box(a, &c, f);
+            }
+        if (SDL_LockTexture(t, NULL, &to, &pitch) == 0) {
+            for (int r = 0; r < c.h; r++) memcpy((char *)to + r * pitch, c.px + r * c.w, sizeof *c.px * c.w);
+            SDL_UnlockTexture(t);
+        }
+        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+        if (z != k) SDL_SetTextureScaleMode(t, SDL_ScaleModeLinear);
+        SDL_RenderCopy(a->ren, t, NULL, &(SDL_Rect){ x, y, s->w * k, s->h * k });
+    }
+    free(c.px);
+    if (t) SDL_DestroyTexture(t);
 }
 
 /* Text in a small box at zoom k. x is its middle, y its bottom. Returns where it went. */
@@ -2774,10 +2884,33 @@ static void talk_choose(App *a)
     if (a->talk_typed[0]) talk_ask(a, talk_keyword(&a->world, a->talk_typed));
 }
 
+/* What a conversation shows: the original's pixels in Classic, smooth in Modern. */
+static void talk_text(App *a, Screen *s, int x, int y, const char *t, int tint)
+{
+    if (a->classic) { hud_text_tint(&a->hud, s, x, y, t, tint); return; }
+    Fine f = { .what = FINE_WORDS, .x = x, .y = y, .tint = tint };
+    snprintf(f.words, sizeof f.words, "%s", t);
+    fine_add(a, f);
+}
+
+static int talk_wide(const App *a, const char *t)
+{
+    float w = 0;
+    if (a->classic) return hud_text_width(&a->hud, t);
+    for (; *t; t++) w += letter_wide((unsigned char)*t);
+    return (int)ceilf(w * LETTER_SIZE);
+}
+
+static void talk_outline(App *a, Screen *s, int x, int y, int w, int h)
+{
+    if (a->classic) frame_outline(s, x, y, w, h, OUTLINE_BLUE);
+    else fine_add(a, (Fine){ .what = FINE_BOX, .x = x, .y = y, .w = w, .h = h });
+}
+
 /* Lays the speech out as the original does, and draws it unless s is NULL. Returns how many lines. */
 static int say_text(App *a, Screen *s, const char *t, int face, int top, int rows)
 {
-    int space = hud_text_width(&a->hud, " "), lines = 1, wide = 0, limit = 0xBE;
+    int space = talk_wide(a, " "), lines = 1, wide = 0, limit = 0xBE;
     char word[128];
     for (int pass = 0, x = SAY_TEXT, y = 0; pass < 2; pass++) {
         const char *p = t;
@@ -2796,19 +2929,19 @@ static int say_text(App *a, Screen *s, const char *t, int face, int top, int row
             word[n] = 0;
             if (!n) break;
             if (word[n - 1] == '"') word[n - 1] = '%'; /* the closing quote in the original's lettering */
-            int w = hud_text_width(&a->hud, word);
+            int w = talk_wide(a, word);
             if (!pass) { /* CODE.2 0048:6d77 */
                 if (wide + w + space > limit) { lines++; wide = 0; limit = lines <= 5 ? 0xBE : 0xEB; }
                 wide += w + space;
                 continue;
             }
             if (x + w + space > SAY_RIGHT) { y += LINE; x = face >= 0 && y < top + 0x3C ? SAY_TEXT : SAY_UNDER; }
-            hud_text_tint(&a->hud, s, x - SAY_X, y, word, TINT_NONE);
+            talk_text(a, s, x - SAY_X, y, word, TINT_NONE);
             if (link && a->links < LINKS) {
                 int skip = 0, at = x;
-                while (word[skip] && !isalpha((unsigned char)word[skip])) { at += hud_text_width(&a->hud, (char[]){ word[skip], 0 }); skip++; }
+                while (word[skip] && !isalpha((unsigned char)word[skip])) { at += talk_wide(a, (char[]){ word[skip], 0 }); skip++; }
                 while (n > (size_t)skip && !isalpha((unsigned char)word[n - 1])) word[--n] = 0;
-                int long_ = hud_text_width(&a->hud, word + skip);
+                int long_ = talk_wide(a, word + skip);
                 frame_underline(s, &a->game, at - SAY_X, y + 8, long_ - 1);
                 a->link[a->links] = (SDL_Rect){ at - SAY_X, y, long_, LINE };
                 a->link_word[a->links] = talk_keyword(&a->world, from + skip);
@@ -2833,7 +2966,8 @@ static void talk_show_plate(App *a, int x, int y)
         a->talk_x = px;
         a->talk_y = 8 * a->talk_zoom;
     }
-    plate_show(a, a->talk_x, a->talk_y, a->talk_zoom);
+    if (a->classic) plate_show(a, a->talk_x, a->talk_y, a->talk_zoom);
+    else fine_show(a, a->talk_x, a->talk_y, a->talk_zoom);
 }
 
 static void talk_face(App *a, Screen *s, int face, int x, int y)
@@ -2881,18 +3015,18 @@ static void draw_said(App *a, int list)
     for (int i = 0; i < n; i++) {
         SDL_Rect q = ask_spot(a, i, n);
         talk_topic(&a->world, word, k[i]);
-        hud_text_tint(&a->hud, s, q.x + 3, q.y + 2, word, TINT_NONE);
-        if (i == a->talk_at) frame_outline(s, q.x, q.y, hud_text_width(&a->hud, word) + 6, q.h, OUTLINE_BLUE);
+        talk_text(a, s, q.x + 3, q.y + 2, word, TINT_NONE);
+        if (i == a->talk_at) talk_outline(a, s, q.x, q.y, talk_wide(a, word) + 6, q.h);
     }
     SDL_Rect q = ask_spot(a, TOPICS, n), bye = ask_spot(a, ASK_BYE, n);
     snprintf(word, sizeof word, "Ask about: ");
-    hud_text_tint(&a->hud, s, q.x + 3, q.y + 2, word, TINT_GREY);
-    int x = q.x + 3 + hud_text_width(&a->hud, word);
-    hud_text_tint(&a->hud, s, x, q.y + 2, a->talk_typed, TINT_NONE);
-    if (a->talk_at == TOPICS) talk_cursor(s, x + hud_text_width(&a->hud, a->talk_typed), q.y + 1);
-    if (a->talk_at == TOPICS) frame_outline(s, q.x, q.y, q.w, q.h, OUTLINE_BLUE);
-    hud_text_tint(&a->hud, s, bye.x + 3, bye.y + 2, "Goodbye", TINT_NONE);
-    if (a->talk_at == ASK_BYE) frame_outline(s, bye.x, bye.y, bye.w, bye.h, OUTLINE_BLUE);
+    talk_text(a, s, q.x + 3, q.y + 2, word, TINT_GREY);
+    int x = q.x + 3 + talk_wide(a, word);
+    talk_text(a, s, x, q.y + 2, a->talk_typed, TINT_NONE);
+    if (a->talk_at == TOPICS) talk_cursor(s, x + talk_wide(a, a->talk_typed), q.y + 1);
+    if (a->talk_at == TOPICS) talk_outline(a, s, q.x, q.y, q.w, q.h);
+    talk_text(a, s, bye.x + 3, bye.y + 2, "Goodbye", TINT_NONE);
+    if (a->talk_at == ASK_BYE) talk_outline(a, s, bye.x, bye.y, bye.w, bye.h);
 }
 
 /* The original's list. CODE.2 0048:76c0 */
@@ -2906,18 +3040,19 @@ static void draw_words(App *a)
     for (int i = 0; i < (n ? n : 1); i++) {
         if (!n) snprintf(word, sizeof word, "Bye");
         else talk_topic(&a->world, word, k[i]);
-        hud_text_tint(&a->hud, s, 16, 0x11 + LINE * i, word, TINT_NONE);
-        if (i == a->talk_at) frame_outline(s, 15, 0x10 + LINE * i, hud_text_width(&a->hud, word) + 2, 11, OUTLINE_BLUE);
+        talk_text(a, s, 16, 0x11 + LINE * i, word, TINT_NONE);
+        if (i == a->talk_at) talk_outline(a, s, 15, 0x10 + LINE * i, talk_wide(a, word) + 2, 11);
     }
     if (!n) n = 1;
-    hud_text_tint(&a->hud, s, 17, 0x11 + LINE * n, a->talk_typed, TINT_NONE);
-    talk_cursor(s, 17 + hud_text_width(&a->hud, a->talk_typed), 0x11 + LINE * n);
-    if (a->talk_at >= n) frame_outline(s, 15, 0x10 + LINE * n, 0x6C, 11, OUTLINE_BLUE);
+    talk_text(a, s, 17, 0x11 + LINE * n, a->talk_typed, TINT_NONE);
+    talk_cursor(s, 17 + talk_wide(a, a->talk_typed), 0x11 + LINE * n);
+    if (a->talk_at >= n) talk_outline(a, s, 15, 0x10 + LINE * n, 0x6C, 11);
 }
 
 static void draw_talk(App *a)
 {
     const Talk *t = &a->world.talk;
+    a->fines = 0;
     if (t->show == TALK_SAY || (t->show == TALK_ASK && !a->classic)) {
         draw_said(a, t->show == TALK_ASK);
         talk_show_plate(a, SAY_X, 8);
@@ -2936,11 +3071,11 @@ static void draw_talk(App *a)
         char text[TALK_LEN];
         int len = snprintf(text, sizeof text, "%s", t->text);
         if (len > 0 && text[len - 1] == '"') text[len - 1] = '%';
-        int n = wrap(a, text, 0xB4 - hud_text_width(&a->hud, " "), part);
+        int n = wrap(a, text, 0xB4 - talk_wide(a, " "), part);
         Screen *s = plate(a, 31 * 8, 72);
         frame_draw(s, &a->game, 0, 0, 31, 9, (unsigned)a->talk_seed);
         talk_face(a, s, t->show == TALK_AS ? t->face : -1, 0xE4 - 0x28, 10);
-        for (int i = 0; i < n; i++) hud_text_tint(&a->hud, s, 0x36 - 0x28, 0x55 - 0x30 - 5 * n + LINE * i, part[i], TINT_NONE);
+        for (int i = 0; i < n; i++) talk_text(a, s, 0x36 - 0x28, 0x55 - 0x30 - 5 * n + LINE * i, part[i], TINT_NONE);
         talk_show_plate(a, 0x28, 0x30);
     }
 }
@@ -3546,6 +3681,8 @@ int main(int argc, char **argv)
     save_game(&a, "auto.sav");
     ui_close(&a.ui);
     hud_close(&a.hud);
+    fine_forget(&a);
+    free(a.fine);
     image_free(&a.big);
     world_close(&a.world);
     game_close(&a.game);
