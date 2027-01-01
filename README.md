@@ -69,6 +69,10 @@ development files in `tools/sdl2-win`:
 Put `SDL2.dll` beside `resummoning.exe`. It uses a `SUMMON` folder
 beside it if there is one, and otherwise asks for your game folder once.
 
+In Modern, conversations can show your own portraits: put square 32-bit BMP pictures with
+transparency in a `portraits` folder beside the program, `00.bmp` to `89.bmp`, 384 x 384 or larger.
+The original's portrait is used wherever one is missing. No portraits come with this project.
+
 Tests: `test_world <game folder>` plays the rules without a window, and
 `test_archive <game folder>` reads every picture and text.
 

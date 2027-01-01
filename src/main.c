@@ -38,7 +38,8 @@ typedef struct { int16_t x, y, from_x, from_y; float left, len; uint8_t frame, f
 enum { QUICK = 4 };
 
 /* Something to draw smoothly on a plate, in the plate's pixels. */
-enum { FINE_WORDS, FINE_BOX, FINE_MAX = 8 };
+enum { FINE_WORDS, FINE_BOX, FINE_FACE, FINE_MAX = 8 };
+enum { FACES = 90, FACE_SIDE = 48 };
 typedef struct { int what, x, y, w, h, tint; char words[128]; } Fine;
 
 typedef struct {
@@ -123,6 +124,8 @@ typedef struct {
     int fines, fine_room, fine_scale;     /* size the smooth pictures and letters below were made for */
     int letter_w, letter_h;
     Ink *letter[128];
+    SDL_Surface *painted[FACES];          /* the player's painted portraits, as they are needed */
+    uint8_t paint_tried[FACES];
     uint8_t *under;                       /* the last view, for effects to go over */
 } App;
 
@@ -1430,6 +1433,43 @@ static void fine_box(App *a, const Canvas *c, const Fine *f)
         }
 }
 
+/* A painted portrait, portraits/NN.bmp beside the program, or NULL. Square, 32 bits with alpha. */
+static SDL_Surface *painted(App *a, int face)
+{
+    if (face < 0 || face >= FACES) return NULL;
+    if (!a->paint_tried[face]) {
+        char name[1100], *base = SDL_GetBasePath();
+        a->paint_tried[face] = 1;
+        snprintf(name, sizeof name, "%sportraits/%02d.bmp", base ? base : "", face);
+        SDL_free(base);
+        SDL_Surface *in = SDL_LoadBMP(name);
+        if (in && in->w == in->h && in->w >= FACE_SIDE && in->w <= 2048) a->painted[face] = SDL_ConvertSurfaceFormat(in, SDL_PIXELFORMAT_ARGB8888, 0);
+        SDL_FreeSurface(in);
+    }
+    return a->painted[face];
+}
+
+/* f->w is the portrait, f->h 1 when it looks the other way, f->tint how solid it is (255: wholly) */
+static void fine_face(App *a, const Canvas *c, const Fine *f)
+{
+    const SDL_Surface *im = painted(a, f->w);
+    int n = FACE_SIDE * a->fine_scale;
+    if (!im) return;
+    for (int y = 0; y < n; y++)
+        for (int x = 0; x < n; x++) {
+            uint64_t sum[3] = { 0 }, all = 0, m = 0;
+            int v0 = y * im->h / n, v1 = (y + 1) * im->h / n, u0 = x * im->w / n, u1 = (x + 1) * im->w / n;
+            for (int v = v0; v < v1 || v == v0; v++)
+                for (int u = u0; u < u1 || u == u0; u++, m++) {
+                    uint32_t p = ((const uint32_t *)((const char *)im->pixels + v * im->pitch))[u], much = p >> 24;
+                    for (int i = 0; i < 3; i++) sum[i] += (p >> (i * 8) & 255) * much;
+                    all += much;
+                }
+            if (all) fine_dot(c, f->x * a->fine_scale + (f->h ? n - 1 - x : x), f->y * a->fine_scale + y,
+                              (uint32_t)(sum[2] / all << 16 | sum[1] / all << 8 | sum[0] / all), (int)(all * f->tint / (m * 255)));
+        }
+}
+
 /* The plate with the smooth things on it, each of its pixels k x k on the window. */
 static void fine_show(App *a, int x, int y, int k)
 {
@@ -1451,7 +1491,7 @@ static void fine_show(App *a, int x, int y, int k)
             for (int i = 0; i < a->fines; i++) {
                 const Fine *f = a->fine + i;
                 if (f->what == FINE_WORDS) { if (pass) fine_words(a, &c, f, pass == 1); }
-                else if (!pass) fine_box(a, &c, f);
+                else if (!pass) { if (f->what == FINE_FACE) fine_face(a, &c, f); else fine_box(a, &c, f); }
             }
         if (SDL_LockTexture(t, NULL, &to, &pitch) == 0) {
             for (int r = 0; r < c.h; r++) memcpy((char *)to + r * pitch, c.px + r * c.w, sizeof *c.px * c.w);
@@ -2973,13 +3013,30 @@ static void talk_show_plate(App *a, int x, int y)
 static void talk_face(App *a, Screen *s, int face, int x, int y)
 {
     int hero = face < 0;
-    const Image *im = game_image(&a->game, a->game.art_portrait + (hero ? hero_portrait(&a->world) : face));
+    if (hero) face = hero_portrait(&a->world);
+    const Image *im = game_image(&a->game, a->game.art_portrait + face);
     if (!im) return;
     int back = hero && a->world.story.turned; /* the hero looks at who they talk to */
+    if (!a->classic && painted(a, face)) { fine_add(a, (Fine){ .what = FINE_FACE, .x = x, .y = y, .w = face, .h = back, .tint = 255 }); return; }
     for (int i = 0; i < im->w * im->h * im->frames; i++) {
         int v = im->pixels[i], X = x + (back ? im->w - 1 - i % im->w : i % im->w), Y = y + i / im->w;
         if (v != im->transparent && X >= 0 && Y >= 0 && X < s->w && Y < s->h) s->px[Y * s->w + X] = (uint8_t)v;
     }
+}
+
+/* The shadow that becomes the seer; painted when both portraits are there. */
+static void talk_crystal(App *a, Screen *s, int step, int x, int y)
+{
+    enum { SHADOW = 47, SEER = 49, LAST = 8 };
+    if (step > LAST) step = LAST;
+    a->fines = 0; /* not the portrait that is there already */
+    if (a->classic || !painted(a, SHADOW) || !painted(a, SEER)) {
+        draw_image(s, &a->game, ART_CRYSTAL, step, x, y);
+        return;
+    }
+    int there = step * 255 / LAST, gone = (255 - there) * 2;
+    if (gone) fine_add(a, (Fine){ .what = FINE_FACE, .x = x, .y = y, .w = SHADOW, .tint = gone > 255 ? 255 : gone });
+    if (there) fine_add(a, (Fine){ .what = FINE_FACE, .x = x, .y = y, .w = SEER, .tint = there });
 }
 
 static void talk_cursor(Screen *s, int x, int y)
@@ -3006,7 +3063,7 @@ static void draw_said(App *a, int list)
     int face = a->said_face >= 0 ? a->said_face : t->person;
     talk_face(a, s, face, 0x24 - SAY_X, 10);
     int step = (int)(a->talk_since * 18.2 / 2);
-    if (!list && t->special) draw_image(s, &a->game, ART_CRYSTAL, step > 8 ? 8 : step, 0x24 - SAY_X, 10);
+    if (!list && t->special) talk_crystal(a, s, step, 0x24 - SAY_X, 10);
     a->links = 0;
     if (a->said[0]) say_text(a, s, a->said, face, 0, rows);
     if (!list) return;
@@ -3682,6 +3739,7 @@ int main(int argc, char **argv)
     ui_close(&a.ui);
     hud_close(&a.hud);
     fine_forget(&a);
+    for (int i = 0; i < FACES; i++) SDL_FreeSurface(a.painted[i]);
     free(a.fine);
     image_free(&a.big);
     world_close(&a.world);
