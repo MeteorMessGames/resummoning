@@ -124,6 +124,16 @@ static void told_text(const Create *c, char *out, size_t n)
     else snprintf(out, n, "%s", t);
 }
 
+void create_part(const Create *c, Part *p)
+{
+    int scene = told[c->page].scene, line = told[c->page].line;
+    p->show = scene == IN_KHAIL ? SHOW_KHAIL : scene == IN_JAIRUS ? SHOW_JAIRUS : scene == IN_BOTH ? SHOW_BOTH : scene != IN_HALL ? SHOW_COUNCIL
+              : line == 17 ? SHOW_ARRIVE : line == 19 || line == 20 ? SHOW_OFFER : line >= 22 ? SHOW_OATH : SHOW_HALL;
+    p->face = scene == IN_FACE || scene == IN_HOPE ? c->who.face : -1;
+    p->under = scene == IN_BOTH ? game_tale(c->game, TALE + 2 * 27) : NULL;
+    told_text(c, p->text, sizeof p->text);
+}
+
 static void tell_page(Create *c, int page)
 {
     char t[400];
@@ -150,6 +160,7 @@ static void roll(Create *c)
 }
 
 static void sheet(Create *c);
+static void modern_story(Create *c);
 
 void create_title(Create *c)
 {
@@ -161,7 +172,10 @@ void create_title(Create *c)
 static void next_page(Create *c)
 {
     int then = told[c->page].then;
-    if (c->page == TELL_BOTH) c->result = CREATE_DONE;
+    if (c->modern) { /* all of it before the sheet, but for the one line that needs the hero's name */
+        if (c->page == TELL_BOTH) sheet(c);
+        else tell_page(c, c->page + (c->page + 1 == TELL_HOPE ? 2 : 1));
+    } else if (c->page == TELL_BOTH) c->result = CREATE_DONE;
     else if (then) go(c, then);
     else tell_page(c, c->page + 1);
 }
@@ -510,7 +524,7 @@ static void choose(Create *c)
     switch (c->step) {
     case STEP_TITLE:
         if (c->at == 0) c->result = CREATE_RESTORE;
-        else if (c->at == 1 && c->titled) sheet(c);
+        else if (c->at == 1 && c->titled) modern_story(c);
         else if (c->at == 1) tell_page(c, TELL_COUNCIL);
         else { c->ready = 0; go(c, STEP_READY); }
         break;
@@ -692,6 +706,8 @@ void create_tick(Create *c, double dt)
     if (c->step == STEP_TOLD && (c->left -= dt) <= 0) next_page(c);
 }
 
+int create_telling(const Create *c) { return c->modern ? c->page + 1 : 0; }
+
 int create_height(const Create *c) { return c->classic ? TALL_H : SHEET_H; }
 
 void create_draw(Create *c, Screen *s, uint8_t palette[768])
@@ -705,17 +721,24 @@ void create_draw(Create *c, Screen *s, uint8_t palette[768])
 /* Modern's one sheet */
 static void sheet(Create *c)
 {
-    memset(&c->who, 0, sizeof c->who);
-    c->classic = 0;
+    c->classic = c->modern = 0;
     c->fresh = 1;
     c->x = c->y = -1;
     c->pointing = 0;
     c->step = STEP_SHEET;
     c->at = I_NAME;
+}
+
+/* Modern: the original's story, and then the sheet with the face that was in the orb. */
+static void modern_story(Create *c)
+{
+    memset(&c->who, 0, sizeof c->who);
     c->who.face = (uint8_t)chance(&c->seed, c->game->face_count);
     c->who.magic = SORCERY;
     c->method = BY_BOTH;
     roll(c);
+    c->classic = c->modern = 1;
+    tell_page(c, TELL_COUNCIL);
 }
 
 int create_open(Create *c, Game *g, const Hud *hud, int classic, uint32_t seed)
@@ -728,7 +751,7 @@ int create_open(Create *c, Game *g, const Hud *hud, int classic, uint32_t seed)
     c->x = c->y = -1;
     if (tall_open(&c->pen, g, 0)) return -1;
     if (classic) { go(c, STEP_TITLE); return 0; }
-    sheet(c);
+    modern_story(c);
     return 0;
 }
 

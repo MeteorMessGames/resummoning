@@ -39,7 +39,7 @@ enum { QUICK = 4 };
 
 /* Something to draw smoothly on a plate, in the plate's pixels. */
 enum { FINE_WORDS, FINE_BOX, FINE_FACE, FINE_MAX = 8 };
-enum { FACES = 90, FACE_SIDE = 48 };
+enum { FACES = 90, FACE_SIDE = 48, STORIES = 7 };
 typedef struct { int what, x, y, w, h, tint; char words[128]; } Fine;
 
 typedef struct {
@@ -126,6 +126,9 @@ typedef struct {
     Ink *letter[128];
     SDL_Surface *painted[FACES];          /* the player's painted portraits, as they are needed */
     uint8_t paint_tried[FACES];
+    float letter_k;                       /* the size the letters were drawn for */
+    SDL_Texture *story[STORIES];          /* the player's painted pictures of the council story */
+    int story_tried;
     uint8_t *under;                       /* the last view, for effects to go over */
 } App;
 
@@ -1399,25 +1402,30 @@ static void fine_dot(const Canvas *c, int x, int y, uint32_t colour, int much)
     *p = out;
 }
 
-/* edge: the dark round the letters, drawn for all of them before any ink */
-static void fine_words(App *a, const Canvas *c, const Fine *f, int edge)
+/* A line of lettering, k of the canvas's pixels to a unit. edge: the dark round the letters, drawn for all of them before any ink */
+static void fine_line(App *a, const Canvas *c, const char *t, float k, float x0, float y0, int grey, int edge)
 {
-    float k = a->fine_scale * LETTER_SIZE, x0 = (float)f->x * a->fine_scale;
-    for (const char *t = f->words; *t; x0 += letter_wide((unsigned char)*t) * k, t++) {
+    if (k != a->letter_k) { fine_forget(a); a->letter_k = k; }
+    for (; *t; x0 += letter_wide((unsigned char)*t) * k, t++) {
         int n = (unsigned char)*t < 128 ? *t : '?';
         if (n == ' ') continue;
         if (!a->letter[n]) a->letter[n] = letter_draw(n, k, &a->letter_w, &a->letter_h);
         if (!a->letter[n]) continue;
-        int left = (int)floorf(x0 - LETTER_LEFT * k + 0.5f), top = (int)floorf(f->y * a->fine_scale - k + 0.5f);
+        int left = (int)floorf(x0 - LETTER_LEFT * k + 0.5f), top = (int)floorf(y0 - k + 0.5f);
         for (int y = 0; y < a->letter_h; y++) {
             int down = y * 255 / a->letter_h, v = 190 - down / 5;
-            uint32_t ink = f->tint == TINT_GREY ? (uint32_t)(v << 16 | v << 8 | v) : (uint32_t)((255 - down / 10) << 16 | (232 - down / 4) << 8 | (120 - down / 2 < 0 ? 0 : 120 - down / 2));
+            uint32_t ink = grey ? (uint32_t)(v << 16 | v << 8 | v) : (uint32_t)((255 - down / 10) << 16 | (232 - down / 4) << 8 | (120 - down / 2 < 0 ? 0 : 120 - down / 2));
             for (int x = 0; x < a->letter_w; x++) {
                 Ink i = a->letter[n][y * a->letter_w + x];
                 fine_dot(c, left + x, top + y, edge ? 0x1C1004 : ink, edge ? i.edge * 4 / 5 : i.ink);
             }
         }
     }
+}
+
+static void fine_words(App *a, const Canvas *c, const Fine *f, int edge)
+{
+    fine_line(a, c, f->words, a->fine_scale * LETTER_SIZE, (float)f->x * a->fine_scale, (float)f->y * a->fine_scale, f->tint == TINT_GREY, edge);
 }
 
 static void fine_box(App *a, const Canvas *c, const Fine *f)
@@ -1475,7 +1483,7 @@ static void fine_show(App *a, int x, int y, int k)
 {
     const Screen *s = &a->plate;
     int z = k < FINE_MAX ? k : FINE_MAX, pitch;
-    if (z != a->fine_scale) { fine_forget(a); a->fine_scale = z; }
+    a->fine_scale = z;
     Canvas c = { NULL, s->w * z, s->h * z };
     void *to;
     SDL_Texture *t = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, c.w, c.h);
@@ -2606,6 +2614,140 @@ static void tall_show(App *a, const Screen *s, const uint8_t palette[768])
     SDL_DestroyTexture(t);
 }
 
+/* ---- Modern's council story with painted pictures ---- */
+
+/* story/NAME.bmp beside the program. All of them, or the original's pictures are shown. */
+static int story_ready(App *a)
+{
+    static const char *const name[STORIES] = { "council", "hall", "arrive", "offer", "oath", "khail", "jairus" }; /* as SHOW_ */
+    int all = 1;
+    for (int i = 0; i < STORIES; i++) {
+        if (!a->story_tried) {
+            char path[1100], *base = SDL_GetBasePath();
+            snprintf(path, sizeof path, "%sstory/%s.bmp", base ? base : "", name[i]);
+            SDL_free(base);
+            SDL_Surface *in = SDL_LoadBMP(path);
+            if (in) a->story[i] = SDL_CreateTextureFromSurface(a->ren, in);
+            if (a->story[i]) SDL_SetTextureScaleMode(a->story[i], SDL_ScaleModeLinear);
+            SDL_FreeSurface(in);
+        }
+        all &= a->story[i] != NULL;
+    }
+    a->story_tried = 1;
+    return all;
+}
+
+/* Places below are in 320ths of the original's screen, which is at `to` on the window. */
+static void story_picture(App *a, SDL_Rect to, int i, float x, float y, float w, float h)
+{
+    float k = to.w / 320.0f;
+    SDL_RenderCopyF(a->ren, a->story[i], NULL, &(SDL_FRect){ to.x + x * k, to.y + y * k, w * k, h * k });
+}
+
+/* The painted portrait in the orb: it fades out toward the glass. */
+static void story_face(App *a, SDL_Rect to, int face)
+{
+    enum { N = 384 };
+    const float side = 60, mid_x = 159.3f, mid_y = 46, low = 2.5f, k = to.w / 320.0f, glass = 31.5f / side * N;
+    const SDL_Surface *im = painted(a, face);
+    SDL_Texture *t = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, N, N);
+    void *px;
+    int pitch;
+    if (t && im && SDL_LockTexture(t, NULL, &px, &pitch) == 0) {
+        for (int y = 0; y < N; y++)
+            for (int x = 0; x < N; x++) {
+                uint32_t p = ((const uint32_t *)((const char *)im->pixels + y * im->h / N * im->pitch))[x * im->w / N];
+                float d = (glass - hypotf(x - N / 2.0f, y - N / 2.0f + low / side * N)) / (glass * 0.22f), f = d < 0 ? 0 : d > 1 ? 1 : d * d * (3 - 2 * d);
+                ((uint32_t *)((char *)px + y * pitch))[x] = (p & 0xFFFFFF) | (uint32_t)((p >> 24) * f) << 24;
+            }
+        SDL_UnlockTexture(t);
+        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(t, SDL_ScaleModeLinear);
+        SDL_RenderCopyF(a->ren, t, NULL, &(SDL_FRect){ to.x + (mid_x - side / 2) * k, to.y + (mid_y + low - side / 2) * k, side * k, side * k });
+    }
+    if (t) SDL_DestroyTexture(t);
+}
+
+/* The same lettering as in conversations. */
+static void story_words(App *a, SDL_Rect to, const char *t, int middle, int grey, float x, float y, float w)
+{
+    enum { MOST_LINES = 8, PITCH = 10 };
+    const float k = to.w / 320.0f, unit = 0.77f * k;
+    char line[MOST_LINES][128];
+    float wide[MOST_LINES];
+    int n = 0, pitch;
+    void *px;
+    while (*t && n < MOST_LINES) {
+        int fit = 0;
+        float long_ = 0;
+        for (int i = 0; i < (int)sizeof line[0] - 1; i++) {
+            if (!t[i] || t[i] == ' ') {
+                if (fit && long_ > w * k) break;
+                fit = i;
+                wide[n] = long_;
+                if (!t[i]) break;
+            }
+            long_ += letter_wide((unsigned char)t[i]) * unit;
+        }
+        if (!fit) break;
+        snprintf(line[n++], sizeof line[0], "%.*s", fit, t);
+        for (t += fit; *t == ' '; t++) ;
+    }
+    Canvas c = { NULL, to.w, (int)((n * PITCH + 6) * k) };
+    c.px = malloc(sizeof *c.px * c.w * c.h);
+    for (int i = 0; c.px && i < c.w * c.h; i++) c.px[i] = 0xFF000000u;
+    SDL_Texture *s = SDL_CreateTexture(a->ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, c.w, c.h);
+    if (c.px && s) {
+        for (int i = 0; i < n; i++) fine_line(a, &c, line[i], unit, x * k + (middle ? (w * k - wide[i]) / 2 : 0), (i * PITCH + 2) * k, grey, 0);
+        if (SDL_LockTexture(s, NULL, &px, &pitch) == 0) {
+            for (int r = 0; r < c.h; r++) memcpy((char *)px + r * pitch, c.px + (size_t)r * c.w, sizeof *c.px * c.w);
+            SDL_UnlockTexture(s);
+        }
+        SDL_SetTextureBlendMode(s, SDL_BLENDMODE_ADD); /* there is only black behind it */
+        SDL_RenderCopy(a->ren, s, NULL, &(SDL_Rect){ to.x, to.y + (int)((y - 2) * k), c.w, c.h });
+    }
+    free(c.px);
+    if (s) SDL_DestroyTexture(s);
+}
+
+static int draw_story(App *a)
+{
+    Part p;
+    SDL_Rect to = create_spot(a);
+    if (!story_ready(a)) return 0;
+    create_part(&a->create, &p);
+    if (p.face >= 0 && !painted(a, p.face)) return 0;
+    switch (p.show) {
+    case SHOW_COUNCIL:
+        story_picture(a, to, SHOW_COUNCIL, 12, 0, 296, 166);
+        if (p.face >= 0) story_face(a, to, p.face);
+        if (create_telling(&a->create) == 1) {
+            story_words(a, to, "Space: go on", 0, 1, 222, 5, 96);
+            story_words(a, to, "Esc: skip the story", 0, 1, 222, 15, 98);
+        }
+        story_words(a, to, p.text, 1, 0, 8, 168, 304);
+        break;
+    case SHOW_KHAIL:
+        story_picture(a, to, SHOW_KHAIL, 24, 18, 100, 164);
+        story_words(a, to, p.text, 0, 0, 146, 30, 160);
+        break;
+    case SHOW_JAIRUS:
+        story_picture(a, to, SHOW_JAIRUS, 200, 18, 100, 164);
+        story_words(a, to, p.text, 0, 0, 16, 30, 172);
+        break;
+    case SHOW_BOTH:
+        story_picture(a, to, SHOW_KHAIL, 40, 29, 86, 141);
+        story_picture(a, to, SHOW_JAIRUS, 194, 29, 86, 141);
+        story_words(a, to, p.text, 1, 0, 12, 4, 296);
+        story_words(a, to, p.under, 1, 0, 12, 173, 296);
+        break;
+    default:
+        story_picture(a, to, p.show, 62, 8, 196, 128);
+        story_words(a, to, p.text, 1, 0, 20, 145, 280);
+    }
+    return 1;
+}
+
 static void draw_create(App *a)
 {
     uint8_t palette[768];
@@ -2614,7 +2756,15 @@ static void draw_create(App *a)
     create_draw(&a->create, s, palette);
     SDL_SetRenderDrawColor(a->ren, 0, 0, 0, 255);
     SDL_RenderClear(a->ren);
+    if (create_telling(&a->create) && draw_story(a)) return;
     tall_show(a, s, palette);
+    if (create_telling(&a->create) == 1) {
+        static const char *const keys[] = { "Space: go on", "Esc: skip the story" };
+        SDL_Rect r = create_spot(a);
+        int rw, k = r.w / TALL_W > 1 ? r.w / TALL_W : 1;
+        SDL_GetRendererOutputSize(a->ren, &rw, NULL);
+        tag_at(a, k, rw - 44 * k, 28 * k, 2, keys, 0, TINT_GREY); /* the corner, where no picture reaches */
+    }
 }
 
 /* ---- The endings ---- */
@@ -2695,6 +2845,7 @@ static void create_press(App *a, SDL_Keysym k)
     if (k.sym == SDLK_F11 || (k.sym == SDLK_RETURN && (k.mod & KMOD_ALT))) { set_full(a); return; }
     if (k.sym == SDLK_TAB) { create_key(&a->create, k.mod & KMOD_SHIFT ? KEY_BEFORE : KEY_NEXT); return; }
     for (size_t i = 0; i < sizeof keys / sizeof *keys; i++) if (k.sym == keys[i][0]) { create_key(&a->create, keys[i][1]); return; }
+    if (k.sym == SDLK_SPACE && create_telling(&a->create)) { create_key(&a->create, KEY_ENTER); return; }
     if (k.sym > ' ' && k.sym < 127) create_key(&a->create, k.sym);
 }
 
@@ -3665,7 +3816,7 @@ int main(int argc, char **argv)
             else if (a.filming && e.type == SDL_DROPFILE) SDL_free(e.drop.file);
             else if (a.filming && e.type != SDL_WINDOWEVENT) ;
             else if (a.creating && a.create.result) ; /* made up their mind already */
-            else if (a.creating && e.type == SDL_KEYDOWN && (!e.key.repeat || e.key.keysym.sym != SDLK_RETURN)) create_press(&a, e.key.keysym);
+            else if (a.creating && e.type == SDL_KEYDOWN && (!e.key.repeat || (e.key.keysym.sym != SDLK_RETURN && (a.classic || e.key.keysym.sym != SDLK_ESCAPE) && !create_telling(&a.create)))) create_press(&a, e.key.keysym);
             else if (a.creating && e.type == SDL_TEXTINPUT) create_type(&a.create, e.text.text);
             else if (a.creating && e.type == SDL_MOUSEMOTION) { mouse_at(&a, e.motion.x, e.motion.y); create_point(&a, 0); }
             else if (a.creating && e.type == SDL_MOUSEBUTTONDOWN) { mouse_at(&a, e.button.x, e.button.y); create_point(&a, e.button.button); }
@@ -3740,6 +3891,7 @@ int main(int argc, char **argv)
     hud_close(&a.hud);
     fine_forget(&a);
     for (int i = 0; i < FACES; i++) SDL_FreeSurface(a.painted[i]);
+    for (int i = 0; i < STORIES; i++) if (a.story[i]) SDL_DestroyTexture(a.story[i]);
     free(a.fine);
     image_free(&a.big);
     world_close(&a.world);

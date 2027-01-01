@@ -807,6 +807,8 @@ static void test_create(Game *g, const char *path)
     create_title(&t);
     CHECK(t.step == STEP_TITLE && create_height(&t) == TALL_H);
     create_key(&t, 'c');
+    CHECK(create_telling(&t) == 1 && create_height(&t) == TALL_H);
+    create_key(&t, KEY_ESCAPE);
     CHECK(t.step == STEP_SHEET && !t.classic && !t.result && create_height(&t) == SHEET_H);
     create_type(&t, "c");
     CHECK(!t.who.name[0]);
@@ -873,6 +875,15 @@ static void test_create(Game *g, const char *path)
             create_draw(&c, &s, palette);
             create_key(&c, KEY_ENTER);
         } else {
+            int parts = 0, was = 0, face = c.who.face;
+            CHECK(create_telling(&c) == 1);
+            if (run % 3 == 0) create_key(&c, KEY_ESCAPE);
+            else for (int n = 0; n < 9000 && create_telling(&c); n++) { /* by itself, or with the key */
+                if (create_telling(&c) != was) { was = create_telling(&c); parts++; create_draw(&c, &s, palette); }
+                if (run % 3 == 1) create_tick(&c, 0.05); else create_key(&c, KEY_ENTER);
+            }
+            CHECK(parts == (run % 3 ? 17 : 0) && !c.result && !c.classic && c.who.face == face);
+            s.h = create_height(&c);
             CHECK(c.step == STEP_SHEET);
             create_draw(&c, &s, palette);
             for (int i = 0; i < 2; i++) create_key(&c, KEY_BEFORE); /* round to Begin */

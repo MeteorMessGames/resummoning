@@ -1,5 +1,5 @@
 /* Making a new hero: the rules of it, and its screens. Knows nothing about windows.
- * Classic tells the original's story (CODE.1); Modern has everything on one sheet. */
+ * Classic tells the original's story (CODE.1) and asks as it goes; Modern tells it first and then has everything on one sheet. */
 #ifndef CREATE_H
 #define CREATE_H
 #include "hud.h"
@@ -31,6 +31,7 @@ typedef struct {
     int classic, step, at;      /* at: the chosen line, or -1 */
     int fresh;                  /* the sheet was just opened: the letter that did it is not for the name */
     int titled;                 /* Modern's sheet, after the original's title */
+    int modern;                 /* Modern's story before the sheet, drawn as in Classic */
     int page;                   /* STEP_TOLD: which part of the story */
     double left;                /* seconds until it goes on by itself */
     int method, pool, line;     /* line: the attribute being changed */
@@ -44,8 +45,13 @@ typedef struct {
 } Create;
 
 int create_open(Create *c, Game *g, const Hud *hud, int classic, uint32_t seed); /* 0 on success */
-void create_title(Create *c);                    /* Modern: the original's title first, then the sheet */
+void create_title(Create *c);                    /* Modern: the original's title first, then the story and the sheet */
 void create_close(Create *c);
+int create_telling(const Create *c);             /* Modern's story: which part of it, from 1, or 0 */
+/* What that part shows and says, for a window that draws it itself. */
+enum { SHOW_COUNCIL, SHOW_HALL, SHOW_ARRIVE, SHOW_OFFER, SHOW_OATH, SHOW_KHAIL, SHOW_JAIRUS, SHOW_BOTH };
+typedef struct { int show, face; char text[400]; const char *under; } Part; /* face: in the orb, or -1. under: a second text, below, or NULL */
+void create_part(const Create *c, Part *p);
 int create_height(const Create *c);
 void create_draw(Create *c, Screen *s, uint8_t palette[768]);
 void create_tick(Create *c, double dt);

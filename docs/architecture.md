@@ -14,7 +14,7 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
 | `src/gear.c` | rules: what enchanted gear does while worn |
 | `src/talk.c` | rules: runs the conversation scripts; `World.talk` is the window to show, `World.story` what is saved |
 | `src/ogsave.c` | reads the original's saves (`docs/formats.md`) into a world |
-| `src/create.c` | making a hero: the rules, the story (Classic) and the sheet (Modern); draws and takes keys without a window |
+| `src/create.c` | making a hero: the rules, the story (both modes) and the sheet (Modern); draws and takes keys without a window |
 | `src/tween.c` | halfway pictures for walking creatures, made from the player's art at run time (Modern) |
 | `src/rules.h` | what the rules files share |
 | `src/hud.c` | the original's stone panel, drawn into 320x200 pixels |
