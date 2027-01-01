@@ -2,6 +2,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 
 /* Messages in the player's TEXT file. */
 enum { TEXT_LEVER_STUCK = 0x86, TEXT_FITS_NOTHING = 0x87, TEXT_DOES_NOT_FIT = 0x8F, TEXT_TWO_HANDS = 0x85, TEXT_WOULD_LOSE = 0x72 };
@@ -790,7 +792,13 @@ static void strip(Level *to, const Level *from)
     memset(to->start, 0, sizeof to->start);
 }
 
-int world_save(const World *w, const char *path)
+/* At the very end of the file, where builds without it do not look. */
+typedef struct { char tag[8]; int64_t when; char name[56]; } SaveTail;
+static const char tail_tag[8] = "RESNAME";
+
+int world_save(const World *w, const char *path) { return world_save_as(w, path, ""); }
+
+int world_save_as(const World *w, const char *path, const char *name)
 {
     char tmp[1300];
     if (snprintf(tmp, sizeof tmp, "%s.new", path) >= (int)sizeof tmp) return -1;
@@ -812,12 +820,63 @@ int world_save(const World *w, const char *path)
     ok = ok && fwrite(&played, sizeof played, 1, f) == 1 && fwrite(&size, sizeof size, 1, f) == 1 && fwrite(&w->story, size, 1, f) == 1;
     size = (uint32_t)w->rock_count;
     ok = ok && fwrite(&size, sizeof size, 1, f) == 1 && (!size || fwrite(w->rock, sizeof w->rock[0] * size, 1, f) == 1);
+    SaveTail tail = { .when = (int64_t)time(NULL) };
+    memcpy(tail.tag, tail_tag, sizeof tail.tag);
+    snprintf(tail.name, SAVE_NAME, "%s", name);
+    ok = ok && fwrite(&tail, sizeof tail, 1, f) == 1;
     ok = ok && fseek(f, 0, SEEK_SET) == 0 && fwrite(&h, sizeof h, 1, f) == 1;
     ok = fclose(f) == 0 && ok;
     free(l);
     if (!ok) { remove(tmp); return -1; }
     remove(path); /* Windows will not rename over a file */
     return rename(tmp, path) ? -1 : 0;
+}
+
+static int tail_read(FILE *f, SaveTail *t)
+{
+    return fseek(f, -(long)sizeof *t, SEEK_END) == 0 && fread(t, sizeof *t, 1, f) == 1 && !memcmp(t->tag, tail_tag, sizeof t->tag);
+}
+
+int world_peek(const char *path, SaveInfo *out)
+{
+    SaveHead h;
+    SaveTail t;
+    struct stat st;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    memset(out, 0, sizeof *out);
+    out->face = -1;
+    int ok = fread(&h, sizeof h, 1, f) == 1 && !memcmp(h.magic, save_magic, 5) && h.level_size == sizeof(Level) && h.item_size == sizeof(Item) && h.count <= LEVELS_MAX;
+    if (ok) {
+        uint32_t played, size;
+        Story *s = calloc(1, sizeof *s);
+        long at = (long)(sizeof h + sizeof ((World *)0)->item + sizeof ((World *)0)->pack + sizeof(Magic) + sizeof(Fight) + h.count * sizeof(Level));
+        out->level = (int)h.no;
+        if (s && !memcmp(h.magic, save_magic, 8) && fseek(f, at, SEEK_SET) == 0 && fread(&played, sizeof played, 1, f) == 1) {
+            out->played = played;
+            if (fread(&size, sizeof size, 1, f) == 1 && size && fread(s, size < sizeof *s ? size : sizeof *s, 1, f) == 1) {
+                snprintf(out->hero, sizeof out->hero, "%.*s", HERO_NAME - 1, s->name);
+                if (s->made) out->face = s->portrait;
+            }
+        }
+        free(s);
+        if (tail_read(f, &t)) { out->when = t.when; snprintf(out->name, sizeof out->name, "%.*s", SAVE_NAME - 1, t.name); }
+        else if (!stat(path, &st)) out->when = (int64_t)st.st_mtime;
+    }
+    fclose(f);
+    return ok ? 0 : -1;
+}
+
+int world_rename(const char *path, const char *name)
+{
+    SaveTail t;
+    FILE *f = fopen(path, "r+b");
+    if (!f) return -1;
+    int ok = tail_read(f, &t);
+    memset(t.name, 0, sizeof t.name);
+    snprintf(t.name, SAVE_NAME, "%s", name);
+    ok = ok && fseek(f, -(long)sizeof t, SEEK_END) == 0 && fwrite(&t, sizeof t, 1, f) == 1;
+    return fclose(f) == 0 && ok ? 0 : -1;
 }
 
 int world_load(World *w, const char *path)

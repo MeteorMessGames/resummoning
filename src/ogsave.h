@@ -4,7 +4,7 @@
 #include "world.h"
 
 enum { OG_SLOTS = 100, OG_NAME = 51 };
-typedef struct { int slot, level; double played; char name[OG_NAME]; } OgSave;
+typedef struct { int slot, level, face; double played; char name[OG_NAME], hero[HERO_NAME]; } OgSave;
 
 /* The saves in the player's game folder, last slot first, as the original lists them. Returns how many. */
 int og_list(const char *folder, OgSave *out, int max);

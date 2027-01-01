@@ -14,6 +14,7 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
 | `src/gear.c` | rules: what enchanted gear does while worn |
 | `src/talk.c` | rules: runs the conversation scripts; `World.talk` is the window to show, `World.story` what is saved |
 | `src/ogsave.c` | reads the original's saves (`docs/formats.md`) into a world |
+| `src/saves.c` | the list of saves: `saveNN.sav`, `auto.sav`, `quick.sav` and the original's |
 | `src/create.c` | making a hero: the rules, the story (both modes) and the sheet (Modern); draws and takes keys without a window |
 | `src/tween.c` | halfway pictures for walking creatures, made from the player's art at run time (Modern) |
 | `src/rules.h` | what the rules files share |
@@ -34,6 +35,7 @@ C11 and SDL2, no other libraries. The rules know nothing about windows, so they 
   seconds played, the size of `Story` and `Story` itself, then how many `Rock`s and the rocks (each missing in earlier 04 files);
   01 to 03 still load. Changing `World`, `Magic` or `Fight` needs a new version and an upgrade path,
   and `old_save` in the test makes old files to check it.
+- The last 72 bytes of a save are its name and time (`SaveTail`); saves without them still load. `world_peek` reads only what a list shows.
 - `Story` may grow at its end without a new version. `World.talk` is not saved: quitting ends the conversation first.
 - `World.small_pack` is 1 in Classic. The rules use it where the modes differ.
 - `World.say` is the message to show. `settle` in `main.c` passes it on; short ones go along the top

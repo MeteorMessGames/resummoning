@@ -17,7 +17,7 @@ enum { NECKLACE = 89, WARMONGER = 100, HALF_STAFF = 216, STAFF = 218, WITCH_SKUL
 /* INIT: 40 costs, 40 x 3 dice, 40 x 9 letters. */
 enum { INIT_COST = 0xA4F, INIT_DICE = 0xA77, INIT_SIGNS = 0xAEF };
 
-enum { FLASK = 7, PAGE = 14, BEAT = 55 /* ticks in six seconds */ };
+enum { FLASK = 7, PAGE = 14, JERA = 129, BEAT = 55 /* ticks in six seconds */ };
 enum { BOLT_FIRE = 4, BOLT_ARROW = 0, BOLT_POISON = 3, BOLT_LIGHTNING = 5, BOLT_KANO = 0xB, BOLT_ZAP = 0xE, BOLT_SLAY = 0x1A };
 
 static const uint8_t *info(const World *w, int item) { return object_info(w->game, w->item[item].type); }
@@ -752,7 +752,10 @@ int magic_use(World *w, int slot)
     int item = w->pack[slot], done = magic_power(w, slot);
     if (done != 1) return done;
     if (info(w, item)[4] > 10 && --w->item[item].charges > 0) return 1; /* a wand with something left */
+    int type = w->item[item].type, left = -1;
+    if (info(w, item)[4] == 9 && (type == JERA || w->item[item].charges > 0)) /* CODE.2 1f74:3efd: a potion leaves its flask, an apple its core */
+        left = (info(w, item)[OB_KIND] & 0x3F) == 8 ? FLASK : type + 1;
     rules_free_item(w, item);
-    if (w->pack[slot] == item) w->pack[slot] = -1;
+    if (w->pack[slot] == item) w->pack[slot] = (int16_t)(left < 0 ? -1 : rules_new_item(w, left));
     return 1;
 }

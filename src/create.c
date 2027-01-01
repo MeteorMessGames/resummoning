@@ -124,8 +124,21 @@ static void told_text(const Create *c, char *out, size_t n)
     else snprintf(out, n, "%s", t);
 }
 
+static const char *on_face(const Create *c) { return game_tale(c->game, ON_FACES + (c->at == 0 ? 1 : c->at == 1 ? 0 : 2) * RECORD); }
+
+static void ask_name(const Create *c, char *out, size_t n)
+{
+    snprintf(out, n, "%s%s%s", said(c, T_WHAT_IS), said(c, person_woman(c->game, &c->who) ? T_HER : T_HIS), said(c, T_NAME));
+}
+
 void create_part(const Create *c, Part *p)
 {
+    if (c->step == STEP_FACE || c->step == STEP_NAME) {
+        *p = (Part){ .show = SHOW_COUNCIL, .face = c->who.face };
+        if (c->step == STEP_NAME) { ask_name(c, p->text, sizeof p->text); p->under = c->who.name; }
+        else if (c->at >= 0) snprintf(p->text, sizeof p->text, "%s", on_face(c));
+        return;
+    }
     int scene = told[c->page].scene, line = told[c->page].line;
     p->show = scene == IN_KHAIL ? SHOW_KHAIL : scene == IN_JAIRUS ? SHOW_JAIRUS : scene == IN_BOTH ? SHOW_BOTH : scene != IN_HALL ? SHOW_COUNCIL
               : line == 17 ? SHOW_ARRIVE : line == 19 || line == 20 ? SHOW_OFFER : line >= 22 ? SHOW_OATH : SHOW_HALL;
@@ -148,7 +161,7 @@ static void tell_page(Create *c, int page)
 static void go(Create *c, int step)
 {
     c->step = step;
-    c->at = step == STEP_TITLE ? 1 : step == STEP_READY ? 1 : 0;
+    c->at = step == STEP_TITLE || step == STEP_READY || (step == STEP_FACE && c->modern) ? 1 : 0;
     c->line = 0;
     c->pointing = 0;
 }
@@ -165,6 +178,7 @@ static void modern_story(Create *c);
 void create_title(Create *c)
 {
     c->titled = c->classic = 1;
+    c->modern = 0;
     c->x = c->y = -1;
     go(c, STEP_TITLE);
 }
@@ -172,9 +186,10 @@ void create_title(Create *c)
 static void next_page(Create *c)
 {
     int then = told[c->page].then;
-    if (c->modern) { /* all of it before the sheet, but for the one line that needs the hero's name */
+    if (c->modern) { /* the face and the name are asked in the orb, as in Classic; the rest is on the sheet */
         if (c->page == TELL_BOTH) sheet(c);
-        else tell_page(c, c->page + (c->page + 1 == TELL_HOPE ? 2 : 1));
+        else if (then == STEP_FACE || then == STEP_NAME) go(c, then);
+        else tell_page(c, c->page + 1);
     } else if (c->page == TELL_BOTH) c->result = CREATE_DONE;
     else if (then) go(c, then);
     else tell_page(c, c->page + 1);
@@ -326,11 +341,12 @@ static void draw_classic(Create *c, Screen *s, uint8_t palette[768])
     case STEP_TOLD: draw_told(c, s); break;
     case STEP_FACE:
         council(c, s, 1);
-        if (c->at >= 0) tall_tell(&c->pen, s, game_tale(c->game, ON_FACES + (c->at == 0 ? 1 : c->at == 1 ? 0 : 2) * RECORD), 1, 0, 0x154, TALL_W);
+        if (c->at >= 0) tall_tell(&c->pen, s, on_face(c), 1, 0, 0x154, TALL_W);
+        if (c->modern) for (int i = 0; i < 2; i++) draw_image(s, c->game, c->game->init[0] + c->game->init[1] * 256 + P_POINTER, 1 + i, i ? FACE_MORE : FACE_LESS, FACE_ROW * 2);
         break;
     case STEP_NAME: {
         council(c, s, 1);
-        snprintf(t, sizeof t, "%s%s%s", said(c, T_WHAT_IS), said(c, person_woman(c->game, &c->who) ? T_HER : T_HIS), said(c, T_NAME));
+        ask_name(c, t, sizeof t);
         tall_letters(&c->pen, s, (TALL_W - tall_wide(&c->pen, t)) / 2, 0x154, t, GOLD);
         tall_letters(&c->pen, s, 0x50, 0x17C, c->who.name, GOLD);
         if (c->blink < 0.5) fill(s, 0x50 + tall_wide(&c->pen, c->who.name), 0x17C, 2, c->pen.big.h, OUTLINE_BLUE);
@@ -360,7 +376,7 @@ static void draw_classic(Create *c, Screen *s, uint8_t palette[768])
     /* The original's pointer goes to what the keys chose. */
     Zone z[4];
     int n = zones(c, z), x = c->x, y = c->y, look = 0;
-    if (!n) return;
+    if (!n || c->modern) return; /* Modern has the computer's own pointer */
     if (c->at >= 0 && c->at < n) {
         look = z[c->at].look;
         if (c->step == STEP_POINTS) look = 0;
@@ -618,14 +634,17 @@ void create_key(Create *c, int key)
     }
     if (c->step == STEP_NAME) {
         if (key == KEY_ENTER) { person_name(c->game, &c->who, &c->seed); tell_page(c, TELL_HOPE); }
+        else if (key == KEY_ESCAPE && c->modern) go(c, STEP_FACE);
         return;
     }
     if (key == KEY_ESCAPE) {
-        if (c->step == STEP_TITLE) c->result = CREATE_LEFT;
+        if (c->step == STEP_TITLE || (c->modern && !c->titled)) c->result = CREATE_LEFT;
+        else if (c->modern) create_title(c);
         else if (c->step == STEP_READY || c->step == STEP_FACE) go(c, STEP_TITLE);
         else if (c->step == STEP_POINTS) go(c, STEP_WAY);
         return;
     }
+    if (c->step == STEP_FACE && c->modern) c->at = 1; /* wherever the mouse is, Enter takes the face that shows */
     if (key == KEY_ENTER) { choose(c); return; }
     int less = key == KEY_LEFT || key == KEY_UP, more = key == KEY_RIGHT || key == KEY_DOWN;
     switch (c->step) {
@@ -671,7 +690,7 @@ void create_type(Create *c, const char *text)
         if (*text < ' ' || *text > '~' || strchr("*@%^!\\", *text) || (*text == ' ' && !n) || n + 1 >= sizeof c->who.name) continue; /* those mean something in what people say */
         c->who.name[n] = *text;
         c->who.name[n + 1] = 0;
-        if (sheet ? wide(c, c->who.name) > 172 : tall_wide(&c->pen, c->who.name) >= 0xA5) c->who.name[n] = 0;
+        if (sheet ? wide(c, c->who.name) > 172 : tall_wide(&c->pen, c->who.name) >= 0xA5 || (c->modern && wide(c, c->who.name) > 172)) c->who.name[n] = 0;
     }
 }
 
@@ -723,7 +742,7 @@ void create_tick(Create *c, double dt)
     if (c->step == STEP_TOLD && (c->left -= dt) <= 0) next_page(c);
 }
 
-int create_telling(const Create *c) { return c->modern ? c->page + 1 : 0; }
+int create_telling(const Create *c) { return c->modern && c->step == STEP_TOLD ? c->page + 1 : 0; }
 
 int create_height(const Create *c) { return c->classic ? TALL_H : SHEET_H; }
 
@@ -743,10 +762,10 @@ static void sheet(Create *c)
     c->x = c->y = -1;
     c->pointing = 0;
     c->step = STEP_SHEET;
-    c->at = I_NAME;
+    c->at = I_MAGIC; /* the face and the name are there already, and can still be changed */
 }
 
-/* Modern: the original's story, and then the sheet with the face that was in the orb. */
+/* Modern: the original's story with the face and the name asked in the orb, and then the sheet for the rest. */
 static void modern_story(Create *c)
 {
     memset(&c->who, 0, sizeof c->who);

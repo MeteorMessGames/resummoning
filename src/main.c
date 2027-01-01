@@ -1,7 +1,7 @@
 /* Resummoning: window, controls and the walk-around loop. */
 #define _XOPEN_SOURCE 700
 #include "create.h"
-#include "ogsave.h"
+#include "saves.h"
 #include "rules.h"
 #include "letters.h"
 #include "ui.h"
@@ -79,8 +79,14 @@ typedef struct {
     int creating, no_game;                /* no_game: there is nothing to go back to or save yet */
     int asking;                           /* Classic: "Start a new game (Y/N) ?" is up, in place of the menu */
     char folder[1024];                    /* the player's copy of the game */
-    OgSave old[OG_SLOTS];                 /* the original's saves, while their list is open */
-    int old_open, old_count, old_at, old_top;
+    Save save[SAVES_MAX];                 /* while their list is open */
+    int list_open, list_count, list_at, list_top; /* list_open: what for, a LIST_ value */
+    int list_ask, list_naming, list_fresh; /* list_naming: an old save gets a new name; list_fresh: the letter that began it is not for the name */
+    char list_name[SAVE_NAME], list_say[100];
+    double list_blink;
+    int disks;                            /* Classic: the menu shows its second paragraph */
+    SDL_Texture *framed[2];               /* Modern's painted frames, plain and for the saves */
+    int frames_tried;
     int drag, drag_x, drag_y;             /* pack slot being carried, or -1, and where it was picked up */
     int mx, my;                           /* mouse, in window pixels */
     char toast[512], page[512];           /* passing message; sign being read */
@@ -138,6 +144,7 @@ typedef struct {
     uint8_t paint_tried[FACES];
     SDL_Texture *story[STORIES];          /* the player's painted pictures of the council story */
     SDL_Texture *sheet;                   /* and of Modern's sheet: its frame, its glass and the arrows */
+    SDL_Texture *arrow[2];               /* its arrows, for beside the orb */
     Look look;
     int story_tried;
     uint8_t *under;                       /* the last view, for effects to go over */
@@ -1783,6 +1790,13 @@ static SDL_Rect tag(App *a, int x, int y, int n, const char *const line[], int b
     return tag_at(a, panel_at(a, &px, &py), x, y, n, line, bright, tint);
 }
 
+/* Names and prompts over the dungeon are half as large as the panel's lettering. */
+static int half_zoom(const App *a)
+{
+    int x, y, k = panel_at(a, &x, &y) / 2;
+    return k < 1 ? 1 : k;
+}
+
 /* Breaks text into lines no wider than that; returns how many. */
 enum { WRAP_LINES = 12, WRAP_LEN = 96 };
 static int wrap(const App *a, const char *t, int width, char out[WRAP_LINES][WRAP_LEN])
@@ -1949,7 +1963,7 @@ static void draw_slot_label(App *a)
     }
     if (s < 0 || a->drag >= 0 || a->world.pack[s] < 0 || a->lift > 100) return;
     item_name(&a->world, a->world.pack[s], text, sizeof text);
-    tag(a, a->mx, bottom, 1, line, 0, TINT_NONE);
+    tag_at(a, half_zoom(a), a->mx, bottom, 1, line, 0, TINT_NONE);
 }
 
 /* ---- Memorising spells ---- */
@@ -2173,32 +2187,43 @@ static void quick_use(App *a, int i)
 
 /* ---- Menu ---- */
 
-enum { M_RESUME, M_SAVE, M_LOAD, M_OLD, M_MODE, M_FULL, M_NEW, M_QUIT, M_COUNT };
+static SDL_Rect create_spot(const App *a);
+static void tall_show(App *a, const Screen *s, const uint8_t palette[768]);
+static void look_outline(void *who, int x, int y, int w, int h);
+static int look_face(void *who, int face, int x, int y);
+
+enum { M_RESUME, M_SAVE, M_LOAD, M_MODE, M_FULL, M_NEW, M_QUIT, M_COUNT, /* Modern's lines; the rest only Classic has */ M_DELETE = M_COUNT, M_RENAME, M_DISK, M_GAME, M_ALL };
 enum { MENU_COLS = 38, LIST_COLS = 24 };
 
 static void menu_name(const App *a, int i, char *out, size_t n)
 {
-    static const char *const name[M_COUNT] = { "Resume", "Save", "Load", "Load an original save", "", "", "New game", "Save and quit" };
+    static const char *const name[M_COUNT] = { "Resume", "Save", "Load", "", "", "New game", "Save and quit" };
     snprintf(out, n, "%s", name[i]);
     if (i == M_MODE) snprintf(out, n, "Mode: %s", a->classic ? "Classic" : "Modern");
     if (i == M_FULL) snprintf(out, n, "Fullscreen: %s", a->full ? "on" : "off");
 }
 
-/* The original's options were a paragraph with the choices underlined; * marks them here. */
-static const char menu_words[] = "^This is the options menu. You may *Save, *Load, or restore a game from the *Original. "
-    "The *Mode is %s. *Fullscreen is %s. You may also start a *New game, or *Quit, which saves first. "
-    "Press the ESCape key or the right mouse button to return to the game.%%";
-static const int8_t menu_order[] = { M_SAVE, M_LOAD, M_OLD, M_MODE, M_FULL, M_NEW, M_QUIT };
-static const char menu_letter[] = "slomfnq";
+/* The original's options were two paragraphs with the choices underlined; * marks them, and @ is the hero.
+ * The one for disks is the player's own text 0x17D. */
+static const char menu_words[] = "\"@, this is the game options menu. The *Mode is %s. *Fullscreen is %s. "
+    "You may also *Quit, which saves first, *Start a new game, or go to the *Disk options menu. "
+    "Press the ESCape key or the right mouse button to return to the game.\"";
+static const int8_t menu_order[2][5] = { { M_MODE, M_FULL, M_QUIT, M_NEW, M_DISK }, { M_SAVE, M_LOAD, M_DELETE, M_RENAME, M_GAME } };
+static const char menu_letter[2][6] = { "mfqsd", "srdcg" };
 
 /* Lays out the paragraph, drawing it when s is given. Finds where each choice is. */
-static void menu_text(App *a, Screen *s, SDL_Rect at[M_COUNT])
+static void menu_text(App *a, Screen *s, SDL_Rect at[M_ALL])
 {
-    char text[400], word[40];
+    char text[500], own[400], word[40];
     int x = 66, y = 11, n = 0;
-    snprintf(text, sizeof text, menu_words, a->classic ? "Classic" : "Modern", a->full ? "on" : "off");
-    memset(at, 0, M_COUNT * sizeof *at);
-    text[0] = '"';
+    const char *hero = a->world.story.name[0] ? a->world.story.name : "Hero";
+    char *disk = a->disks ? text_load(&a->game.text, 0x17D) : NULL;
+    snprintf(own, sizeof own, menu_words, a->classic ? "Classic" : "Modern", a->full ? "on" : "off");
+    const char *from = disk ? disk : own, *who = strchr(from, '@');
+    if (who) snprintf(text, sizeof text, "%.*s%s%s", (int)(who - from), from, hero, who + 1);
+    else snprintf(text, sizeof text, "%s", from);
+    free(disk);
+    memset(at, 0, M_ALL * sizeof *at);
     for (const char *t = text; *t; ) {
         int len = 0, choice = *t == '*';
         t += choice;
@@ -2211,7 +2236,7 @@ static void menu_text(App *a, Screen *s, SDL_Rect at[M_COUNT])
         if (choice) {
             while (len && !isalpha((unsigned char)word[len - 1])) word[--len] = 0;
             int u = hud_text_width(&a->hud, word);
-            at[menu_order[n++]] = (SDL_Rect){ x - 1, y - 1, u + 2, 12 };
+            if (n < 5) at[menu_order[a->disks][n++]] = (SDL_Rect){ x - 1, y - 1, u + 2, 12 };
             if (s) frame_underline(s, &a->game, x - 1, y + 10, u);
         }
         x += w + hud_text_width(&a->hud, " ");
@@ -2222,12 +2247,13 @@ static void menu_text(App *a, Screen *s, SDL_Rect at[M_COUNT])
 static void menu_size(const App *a, int *cols, int *rows)
 {
     *cols = a->classic ? MENU_COLS : LIST_COLS;
-    *rows = a->classic ? 13 : 17;
+    *rows = a->classic ? 13 : 16;
 }
 
 static SDL_Rect menu_line(App *a, int i)
 {
-    SDL_Rect at[M_COUNT];
+    SDL_Rect at[M_ALL];
+    if (!a->classic && i >= M_COUNT) return (SDL_Rect){ 0, 0, 0, 0 };
     if (!a->classic) return (SDL_Rect){ 14, 25 + 12 * i, LIST_COLS * 8 - 28, 13 };
     menu_text(a, NULL, at);
     return at[i];
@@ -2266,97 +2292,458 @@ static void set_classic(App *a, int on)
 static void quick_save(App *a) { if (!save_game(a, "quick.sav")) toast(a, "Game saved."); }
 static void quick_load(App *a) { toast(a, load_game(a, "quick.sav") ? "There is no saved game to load." : "Game loaded."); }
 
-/* ---- The original's saves ---- */
+/* ---- The lists of saves: save, restore, delete, change a name ---- */
 
 enum { ART_ARROWS = 2, ART_DISKS = 93 };
-enum { OLD_ROWS = 7, OLD_W = 38 * 8, OLD_H = 15 * 8 }; /* CODE.2 0048:8439 */
+enum { LIST_NONE, LIST_SAVE, LIST_LOAD, LIST_DELETE, LIST_RENAME };
+enum { ASK_NONE, ASK_NAME, ASK_REPLACE, ASK_DELETE }; /* the last two in Modern only: the original does it at once */
+enum { LIST_W = 38 * 8, LIST_H = 15 * 8 };            /* CODE.2 0048:8439 */
+enum { NAME_W = 30 * 8, NAME_H = 6 * 8, NAME_ROOM = 0xB3 }; /* 0048:871d */
+enum { B_BACK, B_RENAME, B_DELETE, B_DO, BUTTONS };   /* under Modern's list */
+enum { IS_ROW, IS_ALL, IS_UP, IS_DOWN, IS_BUTTON };
 
-static SDL_FRect old_rect(App *a, int i) /* row on screen, -1: the whole list, -2 and -3: arrows up and down */
+static int list_rows(const App *a) { return a->classic ? 7 : 11; }
+
+static SDL_FRect list_rect(App *a, int what, int i)
 {
-    int x, y, k = menu_spot(a, OLD_W, OLD_H, &x, &y);
-    if (i < -1) return on_window(x, y, k, (SDL_Rect){ i == -2 ? 260 : 278, 9, 16, 16 });
-    return on_window(x, y, k, i < 0 ? (SDL_Rect){ 0, 0, OLD_W, OLD_H } : (SDL_Rect){ 32, 26 + 12 * i, a->classic ? 200 : 260, 12 });
+    int x, y, k = menu_spot(a, a->classic ? LIST_W : TALL_W, a->classic ? LIST_H : SHEET_H, &x, &y);
+    SDL_Rect r = { 0, 0, LIST_W, LIST_H };
+    if (!a->classic) {
+        SDL_Rect to = create_spot(a);
+        float z = to.w / (float)TALL_W;
+        r = what == IS_ALL ? (SDL_Rect){ 0, 0, TALL_W, SHEET_H } : what == IS_ROW ? (SDL_Rect){ 88, 27 + 12 * i, 216, 12 } :
+            what == IS_BUTTON ? (SDL_Rect){ 12 + 74 * i, 179, 72, 12 } : (SDL_Rect){ 0, 0, 0, 0 };
+        return (SDL_FRect){ to.x + r.x * z, to.y + r.y * z, r.w * z, r.h * z };
+    }
+    if (what == IS_ROW) r = (SDL_Rect){ 32, 26 + 12 * i, 200, 12 };
+    else if (what != IS_ALL) r = what == IS_BUTTON ? (SDL_Rect){ 0, 0, 0, 0 } : (SDL_Rect){ what == IS_UP ? 260 : 278, 9, 16, 16 };
+    return on_window(x, y, k, r);
 }
 
-static void old_open(App *a)
+static void saves_dir(char *out, size_t n) { config_file(out, n, ""); }
+
+static void list_read(App *a)
 {
-    a->old_count = og_list(a->folder, a->old, OG_SLOTS);
-    a->old_at = a->old_top = 0;
-    a->old_open = a->old_count > 0;
-    if (!a->old_open) { a->menu_open = 0; toast(a, "There are no saves in your copy of The Summoning."); }
+    char dir[1200];
+    int mode = a->list_open, first = mode == LIST_SAVE;
+    saves_dir(dir, sizeof dir);
+    if (first) a->save[0] = (Save){ .kind = SAVE_NEW, .info = { .face = -1 } };
+    a->list_count = first + saves_list(dir, a->folder, mode != LIST_LOAD, a->save + first);
 }
 
-static void old_move(App *a, int to)
+static void list_move(App *a, int to)
 {
-    a->old_at = to < 0 ? 0 : to >= a->old_count ? a->old_count - 1 : to;
-    if (a->old_at < a->old_top) a->old_top = a->old_at;
-    if (a->old_at >= a->old_top + OLD_ROWS) a->old_top = a->old_at - OLD_ROWS + 1;
+    int rows = list_rows(a);
+    a->list_at = to >= a->list_count ? a->list_count - 1 : to;
+    if (a->list_at < 0) a->list_at = 0;
+    if (a->list_at < a->list_top) a->list_top = a->list_at;
+    if (a->list_at >= a->list_top + rows) a->list_top = a->list_at - rows + 1;
 }
 
-/* The row under the pointer, or -1. */
-static int old_hit(App *a)
+static void list_show(App *a, int mode)
 {
-    for (int i = 0; i < OLD_ROWS && a->old_top + i < a->old_count; i++) if (inside(a, old_rect(a, i))) return a->old_top + i;
-    return -1;
+    if (mode == LIST_SAVE && (a->no_game || !a->keep || a->world.fight.dead)) { a->menu_open = 0; toast(a, "You can not save now."); return; }
+    a->list_open = mode;
+    a->list_ask = a->list_at = a->list_top = 0;
+    a->list_say[0] = 0;
+    a->list_fresh = 1;
+    list_read(a);
+    if (a->list_count) return;
+    a->list_open = a->menu_open = 0;
+    toast(a, mode == LIST_LOAD ? "There is no saved game to load." : "There are no saved games yet.");
 }
 
-static void old_load(App *a, int i)
+static void list_close(App *a) { a->list_open = a->list_ask = 0; }
+
+/* One of the original's messages, without its quotation marks. Modern keeps the list up, with the message in it. */
+static void list_tell(App *a, uint32_t text, const char *ours, int stay)
+{
+    char *t = text ? text_load(&a->game.text, text) : NULL;
+    size_t n = t ? strlen(t) : 0;
+    char s[sizeof a->list_say];
+    if (n > 2 && t[0] == '"') snprintf(s, sizeof s, "%.*s", (int)n - 2, t + 1);
+    else snprintf(s, sizeof s, "%s", ours);
+    free(t);
+    if (stay && !a->classic) { snprintf(a->list_say, sizeof a->list_say, "%s", s); return; }
+    list_close(a);
+    a->menu_open = 0;
+    toast(a, s);
+}
+
+/* What a save is called on the list. */
+static const char *save_label(const Save *s)
+{
+    return s->kind == SAVE_NEW ? "Add a new save game" : s->kind == SAVE_AUTO ? "Autosave" : s->kind == SAVE_QUICK ? "Quick save" : s->info.name[0] ? s->info.name : "(no name)";
+}
+
+static void list_save(App *a, int slot, const char *name)
+{
+    char dir[1200], path[1300];
+    saves_dir(dir, sizeof dir);
+    saves_path(dir, &(Save){ .kind = SAVE_NAMED, .slot = slot }, path, sizeof path);
+    int bad = world_save_as(&a->world, path, name);
+    list_tell(a, bad ? 0x182 : 0x17E, bad ? "The game could not be saved." : "Game saved.", 0);
+}
+
+static void list_load(App *a, const Save *s)
 {
     World *w = &a->world;
-    a->old_open = a->menu_open = 0;
-    if (og_load(w, a->folder, a->old[i].slot)) { toast(a, "That save could not be read."); return; }
+    char dir[1200], path[1300];
+    saves_dir(dir, sizeof dir);
+    saves_path(dir, s, path, sizeof path);
+    if (s->kind == SAVE_OLD ? og_load(w, a->folder, s->slot) : world_load(w, path)) { list_tell(a, 0, "That save could not be read.", 1); return; }
     double row = (w->hx - 8) / 32.0, col = (w->hy + 8) / 32.0;
+    list_close(a);
+    a->menu_open = 0;
+    if (a->creating) { /* from the title */
+        a->creating = a->no_game = 0;
+        create_close(&a->create);
+        SDL_ShowCursor(1);
+    }
     a->page[0] = 0;
     a->drag = -1;
-    a->hero.facing = w->facing;
+    a->hold = 0.3;
+    if (s->kind == SAVE_OLD) a->hero.facing = w->facing;
     place(a);
-    if (fits(lv_of(a), row, col)) { /* exactly where they stood, not the middle of the square */
+    if (s->kind == SAVE_OLD && fits(lv_of(a), row, col)) { /* exactly where they stood, not the middle of the square */
         a->row = row;
         a->col = col;
         a->cam_x = floor((col - row) * 32 + 0.5) + 16;
         a->cam_y = floor((col + row) * 16 + 0.5) + 16;
         stand(a);
     }
-    toast(a, "Game loaded. The original's save stays as it is.");
+    toast(a, s->kind == SAVE_OLD ? "Game loaded. The original's save stays as it is." : "Game loaded.");
 }
 
-static void old_key(App *a, SDL_Keycode k)
+static void list_delete(App *a, const Save *s)
 {
-    if (k == SDLK_ESCAPE) a->old_open = 0;
-    else if (k == SDLK_UP || k == SDLK_w) old_move(a, a->old_at - 1);
-    else if (k == SDLK_DOWN || k == SDLK_s) old_move(a, a->old_at + 1);
-    else if (k == SDLK_PAGEUP) old_move(a, a->old_at - OLD_ROWS);
-    else if (k == SDLK_PAGEDOWN) old_move(a, a->old_at + OLD_ROWS);
-    else if (k == SDLK_RETURN || k == SDLK_SPACE || k == SDLK_e) old_load(a, a->old_at);
+    char dir[1200], path[1300];
+    saves_dir(dir, sizeof dir);
+    saves_path(dir, s, path, sizeof path);
+    int bad = s->kind != SAVE_NAMED || remove(path) != 0, at = a->list_at;
+    a->list_ask = 0;
+    list_tell(a, bad ? 0 : 0x180, bad ? "That save could not be deleted." : "Save game deleted.", 1);
+    if (!a->list_open) return;
+    list_read(a);
+    list_move(a, at);
+    if (!a->list_count) list_close(a);
 }
 
-static void draw_old(App *a)
+static void list_ask_name(App *a)
 {
-    int x, y, k = menu_spot(a, OLD_W, OLD_H, &x, &y);
-    Screen *s = plate(a, OLD_W, OLD_H);
-    char *title = text_load(&a->game.text, 0x51);
-    frame_draw(s, &a->game, 0, 0, 38, 15, 7);
-    middle(a, s, 10, title ? title : "", TINT_NONE);
-    free(title);
-    if (a->old_top > 0) draw_image(s, &a->game, ART_ARROWS, 1, 260, 9);
-    if (a->old_top + OLD_ROWS < a->old_count) draw_image(s, &a->game, ART_ARROWS, 5, 278, 9);
-    for (int i = 0; i < OLD_ROWS && a->old_top + i < a->old_count; i++) {
-        const OgSave *o = &a->old[a->old_top + i];
-        int row = 26 + 12 * i, minutes = (int)(o->played / 60), room = 200, wide = 260;
-        char name[sizeof o->name], where[64];
-        draw_image(s, &a->game, ART_DISKS, 4, 16, row);
-        snprintf(name, sizeof name, "%s", o->name[0] ? o->name : "(no name)");
-        if (!a->classic) { /* the original shows names only */
-            snprintf(where, sizeof where, "Level %d, %d:%02d", o->level, minutes / 60, minutes % 60);
-            int w = hud_text_width(&a->hud, where);
-            hud_text_tint(&a->hud, s, 32 + wide - 4 - w, row + 3, where, TINT_GREY);
-            room = wide - w - 12;
-        }
-        while (name[0] && hud_text_width(&a->hud, name) > room - 4) name[strlen(name) - 1] = 0;
+    a->list_ask = ASK_NAME;
+    a->list_naming = a->save[a->list_at].kind != SAVE_NEW;
+    a->list_name[0] = a->list_say[0] = 0;
+    a->list_fresh = 1;
+    a->list_blink = 0;
+}
+
+/* What Modern calls a save when nothing is typed. */
+static void list_own_name(const App *a, char *out, size_t n)
+{
+    char name[SAVE_NAME];
+    const char *hero = a->world.story.name[0] ? a->world.story.name : "Hero";
+    snprintf(name, sizeof name, "%.25s, level %d", hero, a->world.no);
+    snprintf(out, n, "%s", name);
+    for (int i = 2; saves_named(a->save, a->list_count, out) >= 0; i++) snprintf(out, n, "%.40s (%d)", name, i);
+}
+
+static void list_named(App *a)
+{
+    char dir[1200], path[1300], name[SAVE_NAME];
+    const Save *s = &a->save[a->list_at];
+    snprintf(name, sizeof name, "%s", a->list_name);
+    size_t n = strlen(name);
+    while (n && name[n - 1] == ' ') name[--n] = 0;
+    if (!n && (a->classic || a->list_naming)) { if (a->classic) list_close(a); else a->list_ask = 0; return; }
+    if (!n) list_own_name(a, name, sizeof name);
+    int other = saves_named(a->save, a->list_count, name);
+    if (other >= 0 && !(a->list_naming && other == a->list_at)) { list_tell(a, 0x18D, "You have already used that name for another save game.", 1); return; }
+    a->list_ask = 0;
+    saves_dir(dir, sizeof dir);
+    if (!a->list_naming) {
+        int slot = saves_free(dir);
+        if (slot < 0) list_tell(a, 0, "Too many saves. Please delete one, then try to save again.", 1);
+        else list_save(a, slot, name);
+        return;
+    }
+    saves_path(dir, s, path, sizeof path);
+    int bad = world_rename(path, name), at = a->list_at;
+    list_tell(a, bad ? 0x178 : 0x177, bad ? "Save game name change failed." : "Save game name changed.", 1);
+    if (a->list_open) { list_read(a); list_move(a, at); }
+}
+
+/* The chosen line, for what the list is open for. */
+static void list_do(App *a, int mode)
+{
+    if (!a->list_count) return;
+    const Save *s = &a->save[a->list_at];
+    a->list_say[0] = 0;
+    if ((mode == LIST_DELETE || mode == LIST_RENAME) && s->kind != SAVE_NAMED) return;
+    if (mode == LIST_LOAD) list_load(a, s);
+    else if (mode == LIST_RENAME || s->kind == SAVE_NEW) list_ask_name(a);
+    else if (!a->classic) a->list_ask = mode == LIST_SAVE ? ASK_REPLACE : ASK_DELETE;
+    else if (mode == LIST_SAVE) list_save(a, s->slot, s->info.name);
+    else list_delete(a, s);
+}
+
+static void list_yes(App *a)
+{
+    const Save *s = &a->save[a->list_at];
+    if (a->list_ask == ASK_NAME) list_named(a);
+    else if (a->list_ask == ASK_REPLACE) list_save(a, s->slot, s->info.name);
+    else if (a->list_ask == ASK_DELETE) list_delete(a, s);
+}
+
+/* The line under the pointer, or -1. */
+static int list_hit(App *a)
+{
+    for (int i = 0; i < list_rows(a) && a->list_top + i < a->list_count; i++) if (inside(a, list_rect(a, IS_ROW, i))) return a->list_top + i;
+    return -1;
+}
+
+static int button_hit(App *a)
+{
+    for (int i = 0; i < BUTTONS; i++) if (inside(a, list_rect(a, IS_BUTTON, i))) return i;
+    return -1;
+}
+
+/* What is on a button now, or NULL for nothing. */
+static const char *button_name(const App *a, int i)
+{
+    int own = a->list_count && a->save[a->list_at].kind == SAVE_NAMED;
+    if (a->list_ask == ASK_NAME) return i == B_BACK ? "Back" : i == B_DO ? (a->list_naming ? "Change" : "Save") : NULL;
+    if (a->list_ask) return i == B_BACK ? "No" : i == B_DO ? "Yes" : NULL;
+    return i == B_BACK ? "Back" : i == B_DO ? (a->list_open == LIST_SAVE ? "Save" : "Load") : !own ? NULL : i == B_RENAME ? "Rename" : "Delete";
+}
+
+static void list_button(App *a, int button)
+{
+    int i = list_hit(a), b = button_hit(a);
+    a->hold = 1e9;
+    if (button == SDL_BUTTON_RIGHT) { if (a->list_ask && !a->classic) a->list_ask = 0; else list_close(a); return; }
+    if (button != SDL_BUTTON_LEFT) return;
+    if (a->list_ask) {
+        if (!a->classic && b == B_BACK) a->list_ask = 0;
+        else if (!a->classic && b == B_DO) list_yes(a);
+        return;
+    }
+    if (!inside(a, list_rect(a, IS_ALL, 0)) || b == B_BACK) list_close(a);
+    else if (b >= 0 && button_name(a, b)) list_do(a, b == B_RENAME ? LIST_RENAME : b == B_DELETE ? LIST_DELETE : a->list_open);
+    else if (inside(a, list_rect(a, IS_UP, 0))) list_move(a, a->list_at - list_rows(a));
+    else if (inside(a, list_rect(a, IS_DOWN, 0))) list_move(a, a->list_at + list_rows(a));
+    else if (i >= 0) { /* Modern: the first click chooses, the second does it */
+        int again = a->classic || i == a->list_at;
+        a->list_at = i;
+        a->list_say[0] = 0;
+        if (again) list_do(a, a->list_open);
+    }
+}
+
+static void list_key(App *a, SDL_Keycode k)
+{
+    a->list_fresh = 0; /* from here on letters are typed on purpose */
+    if (a->list_ask == ASK_NAME) {
+        size_t n = strlen(a->list_name);
+        a->list_blink = 0;
+        if (k == SDLK_ESCAPE) { if (a->classic) list_close(a); else { a->list_ask = 0; a->list_say[0] = 0; } }
+        else if (k == SDLK_RETURN || k == SDLK_KP_ENTER) list_named(a);
+        else if (k == SDLK_BACKSPACE && n) a->list_name[n - 1] = 0;
+        return;
+    }
+    if (a->list_ask) {
+        if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_y) list_yes(a);
+        else if (k == SDLK_ESCAPE || k == SDLK_n) a->list_ask = 0;
+        return;
+    }
+    int was = a->list_at;
+    if (k == SDLK_ESCAPE) list_close(a);
+    else if (k == SDLK_UP || k == SDLK_w) list_move(a, a->list_at - 1);
+    else if (k == SDLK_DOWN || k == SDLK_s) list_move(a, a->list_at + 1);
+    else if (k == SDLK_PAGEUP) list_move(a, a->list_at - list_rows(a));
+    else if (k == SDLK_PAGEDOWN) list_move(a, a->list_at + list_rows(a));
+    else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE || k == SDLK_e) list_do(a, a->list_open);
+    else if (!a->classic && (k == SDLK_r || k == SDLK_F2)) list_do(a, LIST_RENAME);
+    else if (!a->classic && k == SDLK_DELETE) list_do(a, LIST_DELETE);
+    if (a->list_at != was) a->list_say[0] = 0;
+}
+
+static void list_type(App *a, const char *t)
+{
+    if (a->list_ask != ASK_NAME || a->list_fresh) return;
+    for (; *t; t++) {
+        size_t n = strlen(a->list_name);
+        if (*t < ' ' || *t > '~' || (*t == ' ' && !n) || n + 1 >= sizeof a->list_name) continue;
+        a->list_name[n] = *t;
+        a->list_name[n + 1] = 0;
+        if (hud_text_width(&a->hud, a->list_name) > (a->classic ? NAME_ROOM : 200)) a->list_name[n] = 0;
+    }
+}
+
+static void draw_list_classic(App *a)
+{
+    static const uint32_t title[] = { 0, 0x52, 0x51, 0x50, 0x98 };
+    int x, y, k = menu_spot(a, LIST_W, LIST_H, &x, &y);
+    Screen *s = plate(a, LIST_W, LIST_H);
+    char *t = text_load(&a->game.text, title[a->list_open]);
+    frame_draw(s, &a->game, 0, 0, LIST_W / 8, LIST_H / 8, 7);
+    middle(a, s, 10, t ? t : "", TINT_NONE);
+    free(t);
+    if (a->list_top > 0) draw_image(s, &a->game, ART_ARROWS, 1, 260, 9);
+    if (a->list_top + list_rows(a) < a->list_count) draw_image(s, &a->game, ART_ARROWS, 5, 278, 9);
+    for (int i = 0; i < list_rows(a) && a->list_top + i < a->list_count; i++) {
+        const Save *o = &a->save[a->list_top + i];
+        int row = 26 + 12 * i;
+        char name[SAVE_NAME + 4];
+        draw_image(s, &a->game, ART_DISKS, o->kind == SAVE_NEW ? 5 : 4, 16, row);
+        snprintf(name, sizeof name, "%s", save_label(o));
+        while (name[0] && hud_text_width(&a->hud, name) > 196) name[strlen(name) - 1] = 0;
         hud_text_tint(&a->hud, s, 34, row + 3, name, TINT_NONE);
-        if (a->old_top + i == a->old_at) frame_outline(s, 32, row, a->classic ? 200 : wide, 13, OUTLINE_BLUE);
+        if (a->list_top + i == a->list_at) frame_outline(s, 32, row, 200, 13, OUTLINE_BLUE);
     }
     plate_show(a, x, y, k);
+    if (a->list_ask != ASK_NAME) return;
+    s = plate(a, NAME_W, NAME_H);
+    frame_draw(s, &a->game, 0, 0, NAME_W / 8, NAME_H / 8, 7);
+    t = text_load(&a->game.text, 0x53);
+    middle(a, s, 10, t ? t : "", TINT_NONE);
+    free(t);
+    hud_text_tint(&a->hud, s, 12, 26, a->list_name, TINT_NONE);
+    if (a->list_blink < 0.5) for (int r = 25; r < 35; r++) s->px[r * s->w + 13 + hud_text_width(&a->hud, a->list_name)] = OUTLINE_BLUE;
+    plate_show(a, x + (LIST_W - NAME_W) / 2 * k, y + (LIST_H - NAME_H) / 2 * k, k);
+}
+
+/* ---- Modern's painted frame, which the menu and the saves are in ---- */
+
+/* story/frame.bmp and saves.bmp beside the program. Without them the original's frame is drawn. */
+static int frames_ready(App *a)
+{
+    static const char *const name[2] = { "frame", "saves" };
+    for (int i = 0; i < 2 && !a->frames_tried; i++) {
+        char path[1100], *base = SDL_GetBasePath();
+        snprintf(path, sizeof path, "%sstory/%s.bmp", base ? base : "", name[i]);
+        SDL_free(base);
+        SDL_Surface *in = SDL_LoadBMP(path);
+        if (in) a->framed[i] = SDL_CreateTextureFromSurface(a->ren, in);
+        if (a->framed[i]) SDL_SetTextureScaleMode(a->framed[i], SDL_ScaleModeLinear);
+        SDL_FreeSurface(in);
+    }
+    a->frames_tried = 1;
+    return !a->classic && a->framed[0] && a->framed[1];
+}
+
+/* A painted frame of w x h (at most 320 x 200) from the large one: its glass, and its edges from the corners inward. */
+static void painted_frame(App *a, SDL_Rect to, int w, int h)
+{
+    enum { E = 8 };
+    int W, H, l = w / 2, t = h / 2, r = w - l, b = h - t;
+    SDL_QueryTexture(a->framed[0], NULL, NULL, &W, &H);
+    const float k = (float)to.w / w, z = W / 320.0f;
+    const struct { int x, y, w, h, u, v; } part[] = {
+        { E, E, w - 2 * E, h - 2 * E, 60, 40 }, { 0, 0, l, E, 0, 0 }, { l, 0, r, E, 320 - r, 0 }, { 0, h - E, l, E, 0, 200 - E }, { l, h - E, r, E, 320 - r, 200 - E },
+        { 0, 0, E, t, 0, 0 }, { 0, t, E, b, 0, 200 - b }, { w - E, 0, E, t, 320 - E, 0 }, { w - E, t, E, b, 320 - E, 200 - b } };
+    for (size_t i = 0; i < sizeof part / sizeof *part; i++)
+        SDL_RenderCopyF(a->ren, a->framed[0], &(SDL_Rect){ (int)(part[i].u * z), (int)(part[i].v * z), (int)(part[i].w * z), (int)(part[i].h * z) },
+                        &(SDL_FRect){ to.x + part[i].x * k, to.y + part[i].y * k, part[i].w * k, part[i].h * k });
+}
+
+/* An empty plate for sharp things over a painted picture. */
+static Screen *bare_plate(App *a, int w, int h)
+{
+    Screen *s = plate(a, w, h);
+    memset(s->px, CLEAR, (size_t)w * h);
+    a->fines = 0;
+    return s;
+}
+
+static void look_middle(App *a, int x, int y, const char *t, int tint) { look_words(a, x - look_wide(NULL, t) / 2, y, t, tint, 0); }
+
+static void draw_list(App *a)
+{
+    static const char *const title[] = { "", "Where do you want to save this game?", "Choose save game to restore:" };
+    if (a->classic) { draw_list_classic(a); return; }
+    const Save *o = &a->save[a->list_at];
+    SDL_Rect to = create_spot(a);
+    int painted_one = frames_ready(a), rows = list_rows(a), face = o->kind == SAVE_NEW ? hero_portrait(&a->world) : o->info.face;
+    char t[120];
+    Screen *s = bare_plate(a, TALL_W, SHEET_H);
+    if (painted_one) SDL_RenderCopy(a->ren, a->framed[1], NULL, &to);
+    else {
+        SDL_SetRenderDrawColor(a->ren, 0, 0, 0, 255);
+        SDL_RenderFillRect(a->ren, &to);
+        frame_draw(s, &a->game, 0, 0, 40, 25, 61);
+        frame_draw(s, &a->game, 12, 12, 8, 8, 7);
+    }
+    if (face >= 0 && !look_face(a, face, 20, 20)) frame_picture(s, &a->game, a->game.art_portrait + face, 20, 20);
+    /* whose save it is */
+    SaveInfo me = o->info;
+    if (o->kind == SAVE_NEW) {
+        snprintf(me.hero, sizeof me.hero, "%s", a->world.story.name);
+        me.level = a->world.no;
+        me.played = a->world.played;
+    }
+    int y = 84, minutes = (int)(me.played / 60);
+    if (me.hero[0]) {
+        snprintf(t, sizeof t, "%s", me.hero);
+        while (t[0] && look_wide(NULL, t) > 72) t[strlen(t) - 1] = 0;
+        look_middle(a, 47, y, t, TINT_NONE);
+        y += 12;
+    }
+    snprintf(t, sizeof t, "Level %d", me.level);
+    look_middle(a, 47, y, t, TINT_GREY);
+    snprintf(t, sizeof t, "Played %d:%02d", minutes / 60, minutes % 60);
+    look_middle(a, 47, y + 11, t, TINT_GREY);
+    if (me.when) {
+        time_t when = (time_t)me.when;
+        struct tm *tm = localtime(&when);
+        if (tm && strftime(t, sizeof t, "%d %b %Y", tm)) look_middle(a, 47, y + 26, t[0] == '0' ? t + 1 : t, TINT_GREY);
+        if (tm && strftime(t, sizeof t, "%H:%M", tm)) look_middle(a, 47, y + 37, t, TINT_GREY);
+    } else if (o->kind == SAVE_OLD) {
+        look_middle(a, 47, y + 26, "From the", TINT_GREY);
+        look_middle(a, 47, y + 37, "original", TINT_GREY);
+    }
+    look_words(a, 92, 13, a->list_ask == ASK_NAME ? "Enter a name for this save game:" : title[a->list_open == LIST_SAVE ? 1 : 2], TINT_NONE, 0);
+    for (int i = 0; i < rows && a->list_top + i < a->list_count; i++) {
+        const Save *e = &a->save[a->list_top + i];
+        int row = 27 + 12 * i, here = a->list_top + i == a->list_at, room = 208;
+        if (here) look_outline(a, 88, row, 216, 13);
+        if (here && a->list_ask == ASK_NAME) {
+            if (!a->list_name[0] && a->list_naming) snprintf(t, sizeof t, "%s", save_label(e));
+            else if (!a->list_name[0]) list_own_name(a, t, sizeof t);
+            else snprintf(t, sizeof t, "%s", a->list_name);
+            look_words(a, 92, row + 3, t, a->list_name[0] ? TINT_NONE : TINT_GREY, 0);
+            continue;
+        }
+        if (e->kind != SAVE_NEW) {
+            snprintf(t, sizeof t, "%s%sevel %d", e->info.hero, e->info.hero[0] ? ", l" : "L", e->info.level);
+            look_words(a, 300, row + 3, t, TINT_GREY, 1);
+            room -= look_wide(NULL, t) + 8;
+        }
+        snprintf(t, sizeof t, "%s", save_label(e));
+        while (t[0] && look_wide(NULL, t) > room) t[strlen(t) - 1] = 0;
+        look_words(a, 92, row + 3, t, e->kind == SAVE_AUTO || e->kind == SAVE_QUICK || e->kind == SAVE_OLD ? TINT_GREY : TINT_NONE, 0);
+    }
+    if (a->list_ask == ASK_REPLACE) look_middle(a, 160, 165, "Replace this save with the game as it is now?", TINT_RED);
+    else if (a->list_ask == ASK_DELETE) look_middle(a, 160, 165, "Delete this save?", TINT_RED);
+    else if (a->list_say[0]) look_middle(a, 160, 165, a->list_say, a->list_ask ? TINT_RED : TINT_GREY);
+    int over = button_hit(a);
+    for (int i = 0; i < BUTTONS; i++) {
+        const char *n = button_name(a, i);
+        if (!n) continue;
+        look_middle(a, 48 + 74 * i, 181, n, TINT_NONE);
+        if (i == over) look_outline(a, 12 + 74 * i, 179, 72, 13);
+    }
+    if (!painted_one) tall_show(a, s, a->game.palette);
+    fine_over(a, to);
+    float k = to.w / (float)TALL_W;
+    if (a->list_ask == ASK_NAME && a->list_blink < 0.5) {
+        SDL_SetRenderDrawColor(a->ren, 70, 110, 255, 255);
+        SDL_RenderFillRectF(a->ren, &(SDL_FRect){ to.x + (93 + look_wide(NULL, a->list_name)) * k, to.y + (29 + 12 * (a->list_at - a->list_top)) * k, k, 9 * k });
+    }
+    if (a->list_count > rows) { /* how far down the list */
+        SDL_SetRenderDrawColor(a->ren, 96, 120, 48, 255);
+        SDL_RenderFillRectF(a->ren, &(SDL_FRect){ to.x + 306 * k, to.y + (27 + 132.0f * a->list_top / a->list_count) * k, 2 * k, 132.0f * rows / a->list_count * k });
+    }
 }
 
 /* The old game stays as it is until the new hero is ready. */
@@ -2374,10 +2761,12 @@ static void create_start(App *a)
 static void menu_do(App *a, int i)
 {
     switch (i) {
-    case M_OLD: old_open(a); break;
     case M_RESUME: a->menu_open = 0; break;
-    case M_SAVE: a->menu_open = 0; quick_save(a); break;
-    case M_LOAD: a->menu_open = 0; quick_load(a); break;
+    case M_SAVE: list_show(a, LIST_SAVE); break;
+    case M_LOAD: list_show(a, LIST_LOAD); break;
+    case M_DELETE: list_show(a, LIST_DELETE); break;
+    case M_RENAME: list_show(a, LIST_RENAME); break;
+    case M_DISK: case M_GAME: a->disks = i == M_DISK; break;
     case M_MODE: set_classic(a, !a->classic); break;
     case M_FULL: set_full(a); break;
     case M_NEW:
@@ -2402,10 +2791,25 @@ static void draw_menu(App *a)
     }
     menu_size(a, &cols, &rows);
     int k = menu_spot(a, cols * 8, rows * 8, &x, &y);
+    if (frames_ready(a)) {
+        SDL_Rect to = { x, y, cols * 8 * k, rows * 8 * k };
+        bare_plate(a, cols * 8, rows * 8);
+        painted_frame(a, to, cols * 8, rows * 8);
+        look_middle(a, cols * 4, 13, "Resummoning", TINT_GREY);
+        for (int i = 0; i < M_COUNT; i++) {
+            SDL_Rect q = menu_line(a, i);
+            char name[60];
+            menu_name(a, i, name, sizeof name);
+            look_middle(a, cols * 4, q.y + 3, name, TINT_NONE);
+            if (i == a->menu_at) look_outline(a, q.x, q.y, q.w, q.h);
+        }
+        fine_over(a, to);
+        return;
+    }
     Screen *s = plate(a, cols * 8, rows * 8);
     frame_draw(s, &a->game, 0, 0, cols, rows, 61);
     if (a->classic) {
-        SDL_Rect at[M_COUNT];
+        SDL_Rect at[M_ALL];
         frame_picture(s, &a->game, a->game.art_portrait + 52, 13, 11); /* the original's computer */
         menu_text(a, s, at);
     } else {
@@ -2443,7 +2847,7 @@ static void label(App *a, int kind, int r, int c, int key, int bright)
     use_name(a, kind, r, c, name, sizeof name);
     snprintf(s, sizeof s, key ? "%s (E)" : "%s", name);
     SDL_FRect q = use_box(a, kind, r, c);
-    tag(a, (int)(q.x + q.w / 2), (int)(q.y - 4 * a->ui.scale), 1, (const char *const[]){ s }, bright, TINT_NONE);
+    tag_at(a, half_zoom(a), (int)(q.x + q.w / 2), (int)(q.y - 4 * a->ui.scale), 1, (const char *const[]){ s }, bright, TINT_NONE);
 }
 
 static void draw_labels(App *a)
@@ -2792,21 +3196,20 @@ static void draw_names(App *a)
         if (!chosen || (over >= 0 && i != over)) continue; /* one name at a time */
         char name[80];
         creature_name(&a->world, c, name, sizeof name);
-        int nx, ny, half = panel_at(a, &nx, &ny) / 2; /* half the panel's lettering */
-        SDL_Rect t = tag_at(a, half < 1 ? 1 : half, (int)x, (int)(y - 6 * k), 1, (const char *const[]){ name }, i == a->target, TINT_NONE);
+        int half = half_zoom(a);
+        SDL_Rect t = tag_at(a, half, (int)x, (int)(y - 6 * k), 1, (const char *const[]){ name }, i == a->target, TINT_NONE);
         int who, state = i == over ? aim_state(a, &who) : 0;
         if (state < 2) continue;
         const char *why = state == 2 ? "not in line" : "too far";
-        int px0, py0, z0 = panel_at(a, &px0, &py0);
-        tag(a, t.x + t.w + (hud_text_width(&a->hud, why) + 13) * z0 / 2, t.y + t.h, 1, &why, 0, TINT_RED);
+        tag_at(a, half, t.x + t.w + (hud_text_width(&a->hud, why) + 13) * half / 2, t.y + t.h, 1, &why, 0, TINT_RED);
     }
     if (a->throwing && a->throw_dir < 0 && a->world.pack[throw_slot(a)] >= 0) {
         char name[80], s[160];
         item_name(&a->world, a->world.pack[throw_slot(a)], name, sizeof name);
         snprintf(s, sizeof s, "%s: let go of Q to throw", name);
-        int x0, y0, z0 = panel_at(a, &x0, &y0);
-        tag(a, (int)((square_x(a->hero.row, a->hero.col) + a->hero.dx + 16 - cx) * z + a->view_x),
-            (int)((square_y(a->hero.row, a->hero.col) + a->hero.dy + 38 - cy) * z + a->view_y) + 15 * z0, 1, (const char *const[]){ s }, 0, TINT_NONE);
+        int half = half_zoom(a);
+        tag_at(a, half, (int)((square_x(a->hero.row, a->hero.col) + a->hero.dx + 16 - cx) * z + a->view_x),
+            (int)((square_y(a->hero.row, a->hero.col) + a->hero.dy + 38 - cy) * z + a->view_y) + 15 * half, 1, (const char *const[]){ s }, 0, TINT_NONE);
     }
 }
 
@@ -3023,6 +3426,47 @@ static void story_words(App *a, SDL_Rect to, const char *t, int middle, int grey
     if (s) SDL_DestroyTexture(s);
 }
 
+/* Which keys do what, or NULL. */
+static const char *const *create_keys(const Create *c)
+{
+    static const char *const keys[3][2] = { { "Space: go on", "Esc: skip the story" }, { "Arrows: others", "Enter: this one" }, { "Enter: go on", "Esc: other faces" } };
+    return create_telling(c) == 1 ? keys[0] : !c->modern ? NULL : c->step == STEP_FACE ? keys[1] : c->step == STEP_NAME ? keys[2] : NULL;
+}
+
+enum { ARROW_W = 18, ARROW_H = 18 };
+/* The sheet's painted arrows, beside the orb. */
+static void story_arrows(App *a, SDL_Rect to)
+{
+    const float k = to.w / 320.0f;
+    for (int i = 0; i < 2; i++)
+        SDL_RenderCopyF(a->ren, a->arrow[i], NULL, &(SDL_FRect){ to.x + (i ? FACE_MORE : FACE_LESS - 1) * k, to.y + FACE_ROW * k, ARROW_W * k, ARROW_H * k });
+}
+
+/* Cuts the arrows out of the sheet: they are silver, and what is round them is dark or coloured, but for bits of the vine above. */
+static void arrows_ready(App *a, SDL_Surface *sheet)
+{
+    SDL_Surface *in = SDL_ConvertSurfaceFormat(sheet, SDL_PIXELFORMAT_ARGB8888, 0);
+    int w = sheet->w * ARROW_W / 320, h = sheet->h * ARROW_H / 200;
+    for (int i = 0; in && i < 2; i++) {
+        SDL_Surface *out = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+        int left = (i ? 63 : 8) * in->w / 320, top = 74 * in->h / 200;
+        if (!out) break;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++) {
+                uint32_t p = ((uint32_t *)((char *)in->pixels + (top + y) * in->pitch))[left + x];
+                int r = p >> 16 & 255, g = p >> 8 & 255, b = p & 255, low = r < g ? r : g, high = r > g ? r : g, v;
+                if (b < low) low = b;
+                if (b > high) high = b;
+                v = (low - 60) * 5;
+                ((uint32_t *)((char *)out->pixels + y * out->pitch))[x] = (p & 0xFFFFFF) | (uint32_t)(v < 0 || (y < h / 8 && high - low > 24) ? 0 : v > 255 ? 255 : v) << 24;
+            }
+        a->arrow[i] = SDL_CreateTextureFromSurface(a->ren, out);
+        if (a->arrow[i]) { SDL_SetTextureBlendMode(a->arrow[i], SDL_BLENDMODE_BLEND); SDL_SetTextureScaleMode(a->arrow[i], SDL_ScaleModeLinear); }
+        SDL_FreeSurface(out);
+    }
+    SDL_FreeSurface(in);
+}
+
 static int draw_story(App *a)
 {
     Part p;
@@ -3030,15 +3474,23 @@ static int draw_story(App *a)
     if (!story_ready(a)) return 0;
     create_part(&a->create, &p);
     if (p.face >= 0 && !painted(a, p.face)) return 0;
+    if (a->create.step == STEP_FACE && (!a->arrow[0] || !a->arrow[1])) return 0;
+    const char *const *keys = create_keys(&a->create);
     switch (p.show) {
     case SHOW_COUNCIL:
         story_picture(a, to, SHOW_COUNCIL, 12, 0, 296, 166);
         if (p.face >= 0) story_face(a, to, p.face);
-        if (create_telling(&a->create) == 1) {
-            story_words(a, to, "Space: go on", 0, 1, 222, 5, 96);
-            story_words(a, to, "Esc: skip the story", 0, 1, 222, 15, 98);
-        }
+        for (int i = 0; keys && i < 2; i++) story_words(a, to, keys[i], 0, 1, 222, 5 + 10 * i, 98);
+        if (a->create.step == STEP_FACE) story_arrows(a, to);
         story_words(a, to, p.text, 1, 0, 8, 168, 304);
+        if (a->create.step == STEP_NAME) {
+            const float k = to.w / 320.0f;
+            float end = 80;
+            for (const char *t = p.under; *t; t++) end += letter_wide((unsigned char)*t) * 0.77f;
+            story_words(a, to, p.under, 0, 0, 80, 186, 230);
+            SDL_SetRenderDrawColor(a->ren, 70, 110, 255, 255);
+            if (a->create.blink < 0.5) SDL_RenderFillRectF(a->ren, &(SDL_FRect){ to.x + (end + 1) * k, to.y + 186 * k, k, 9 * k });
+        }
         break;
     case SHOW_KHAIL:
         story_picture(a, to, SHOW_KHAIL, 24, 18, 100, 164);
@@ -3094,7 +3546,7 @@ static void look_ready(App *a)
     snprintf(path, sizeof path, "%sstory/sheet.bmp", base ? base : "");
     SDL_free(base);
     SDL_Surface *in = a->sheet ? NULL : SDL_LoadBMP(path);
-    if (in) a->sheet = SDL_CreateTextureFromSurface(a->ren, in);
+    if (in) { a->sheet = SDL_CreateTextureFromSurface(a->ren, in); arrows_ready(a, in); }
     if (a->sheet) SDL_SetTextureScaleMode(a->sheet, SDL_ScaleModeLinear);
     SDL_FreeSurface(in);
     a->look = (Look){ .who = a, .bare = a->sheet != NULL, .wide = look_wide, .words = look_words, .outline = look_outline, .face = look_face };
@@ -3110,12 +3562,12 @@ static void draw_create(App *a)
     create_draw(&a->create, s, palette);
     SDL_SetRenderDrawColor(a->ren, 0, 0, 0, 255);
     SDL_RenderClear(a->ren);
-    if (create_telling(&a->create) && draw_story(a)) return;
+    if (a->create.modern && draw_story(a)) return;
     if (a->fines && a->sheet) { SDL_Rect to = create_spot(a); SDL_RenderCopy(a->ren, a->sheet, NULL, &to); }
     tall_show(a, s, palette);
     if (a->fines) fine_over(a, create_spot(a));
-    if (create_telling(&a->create) == 1) {
-        static const char *const keys[] = { "Space: go on", "Esc: skip the story" };
+    const char *const *keys = create_keys(&a->create);
+    if (keys) {
         SDL_Rect r = create_spot(a);
         int rw, k = r.w / TALL_W > 1 ? r.w / TALL_W : 1;
         SDL_GetRendererOutputSize(a->ren, &rw, NULL);
@@ -3139,7 +3591,7 @@ static void film_start(App *a)
     a->path_len = 0;
     a->fire = a->throwing = 0;
     a->target = a->drag = -1;
-    a->map_open = a->memo_open = a->menu_open = a->page[0] = 0;
+    a->map_open = a->memo_open = a->menu_open = a->list_open = a->page[0] = 0;
     a->toast_left = 0;
     SDL_ShowCursor(0);
 }
@@ -3264,34 +3716,35 @@ static void create_press(App *a, SDL_Keysym k)
 /* 0 on success */
 static int load_newest(App *a)
 {
-    char p[2][1200];
-    time_t when[2] = { 0, 0 };
-    static const char *const name[2] = { "auto.sav", "quick.sav" };
-    for (int i = 0; i < 2; i++) {
-        struct stat st;
-        config_file(p[i], sizeof p[i], name[i]);
-        if (!stat(p[i], &st)) when[i] = st.st_mtime;
+    char dir[1200], path[1300];
+    saves_dir(dir, sizeof dir);
+    int n = saves_list(dir, a->folder, 0, a->save);
+    for (int i = 0; i < n && a->save[i].kind != SAVE_OLD; i++) { /* the original's are for choosing only */
+        saves_path(dir, &a->save[i], path, sizeof path);
+        if (world_load(&a->world, path)) continue;
+        a->page[0] = 0;
+        a->drag = -1;
+        place(a);
+        return 0;
     }
-    int first = when[1] > when[0];
-    return (!when[first] || load_game(a, name[first])) && (!when[!first] || load_game(a, name[!first]));
+    return -1;
 }
 
 /* Goes on once the hero is ready, or the player thinks better of it. */
 static void create_end(App *a)
 {
-    SDL_ShowCursor(!a->create.classic); /* the original has its own pointer there */
+    SDL_ShowCursor(!a->create.classic || (a->create.modern && a->create.step == STEP_FACE)); /* the original has its own pointer there */
     int how = a->create.result;
     Person who = a->create.who;
     a->create.result = CREATE_GOING;
     if (how == CREATE_GOING) return;
-    if (how == CREATE_RESTORE && (a->classic ? load_game(a, "quick.sav") && load_game(a, "auto.sav") : load_newest(a))) return; /* nothing to restore */
+    if (how == CREATE_RESTORE) { list_show(a, LIST_LOAD); return; } /* list_load() goes on from there */
     a->creating = 0;
     create_close(&a->create);
     SDL_ShowCursor(1);
     a->hold = 0.3;
     if (how == CREATE_LEFT) { a->quit = a->no_game; return; }
     a->no_game = 0;
-    if (how == CREATE_RESTORE) { toast(a, "Game loaded."); return; }
     if (new_game(a, &who)) { a->quit = 1; return; }
     a->page[0] = 0;
     if (a->classic) toast(a, "Arrow keys or click to move. Esc opens the menu.");
@@ -3335,7 +3788,7 @@ static void draw(App *a)
     double cx, cy;
     void *px;
     resize(a);
-    if (a->creating) { draw_create(a); return; }
+    if (a->creating) { draw_create(a); if (a->list_open) { SDL_ShowCursor(1); draw_list(a); } return; }
     if (a->filming && a->film.which != ENDING_LAST) { draw_film(a); return; }
     if (!a->tex) return;
     camera(a, &cx, &cy);
@@ -3372,7 +3825,7 @@ static void draw(App *a)
     if (a->page[0]) draw_speech(a, a->page);
     else if (a->toast_left > 0 && !a->menu_open && !a->talk_open && !(a->memo_open && !a->classic) && !fits_strip(a)) draw_note(a, a->toast);
     if (a->world.fight.dead && !a->effect) draw_death(a);
-    if (a->menu_open && a->old_open) draw_old(a);
+    if (a->list_open) draw_list(a);
     else if (a->menu_open) draw_menu(a);
     if (a->filming) draw_film(a);
 }
@@ -3493,7 +3946,7 @@ static void talk_text(App *a, Screen *s, int x, int y, const char *t, int tint)
 {
     if (a->classic) { hud_text_tint(&a->hud, s, x, y, t, tint); return; }
     Fine f = { .what = FINE_WORDS, .x = x, .y = y, .tint = tint };
-    snprintf(f.words, sizeof f.words, "%s", t);
+    snprintf(f.words, sizeof f.words, "%.*s", (int)sizeof f.words - 1, t);
     fine_add(a, f);
 }
 
@@ -3906,9 +4359,9 @@ static int og_key(App *a, SDL_Keysym k)
         if (alt && a->classic) { a->cam_x = floor((a->col - a->row) * 32 + 0.5) + 16; a->cam_y = floor((a->col + a->row) * 16 + 0.5) + 16; }
         else if (!alt) talk_near(a);
         return 1;
-    case SDLK_q: if (!alt) return 0; a->menu_open = 1; a->old_open = 0; a->menu_at = M_QUIT; a->path_len = 0; return 1;
+    case SDLK_q: if (!alt) return 0; a->menu_open = 1; a->list_open = a->disks = 0; a->menu_at = M_QUIT; a->path_len = 0; return 1;
     case SDLK_v: a->about = 1; a->toast_left = 0; return 1;
-    case SDLK_a: if (!alt) break; a->menu_open = 1; a->old_open = 0; a->menu_at = M_NEW; a->path_len = 0; return 1;
+    case SDLK_a: if (!alt) break; a->menu_open = 1; a->list_open = a->disks = 0; a->menu_at = M_NEW; a->path_len = 0; return 1;
     case SDLK_t:
         if (alt && t) snprintf(s, sizeof s, "%d:%02d", t->tm_hour > 12 ? t->tm_hour - 12 : t->tm_hour, t->tm_min);
         else if (k.mod & KMOD_CTRL) snprintf(s, sizeof s, "Active for %d:%d:%d", (int)(a->world.played / 3600), (int)(a->world.played / 60) % 60, (int)a->world.played % 60);
@@ -3949,17 +4402,20 @@ static void on_key(App *a, SDL_Keysym k)
 {
     int r, c;
     if (k.sym == SDLK_F11 || (k.sym == SDLK_RETURN && (k.mod & KMOD_ALT))) { set_full(a); return; }
+    if (a->list_open && a->creating) { list_key(a, k.sym); return; }
     if (a->effect) { if (k.sym == SDLK_ESCAPE || k.sym == SDLK_SPACE || k.sym == SDLK_RETURN) a->effect = EFFECT_NONE; return; }
     if (a->talk_open) { talk_key(a, k); return; }
-    if (a->menu_open && a->old_open) { old_key(a, k.sym); return; }
+    if (a->list_open) { list_key(a, k.sym); return; }
     if (a->menu_open && a->asking) { /* any key but Y is no */
         if (k.sym == SDLK_y) menu_do(a, M_NEW);
         else a->asking = a->menu_open = 0;
         return;
     }
     if (a->menu_open) {
-        const char *letter = k.sym >= 'a' && k.sym <= 'z' ? strchr(menu_letter, (char)k.sym) : NULL;
-        int choice = letter ? menu_order[letter - menu_letter] : -1;
+        static const char modern[] = "lmfnq"; /* S goes down, as in WASD */
+        static const int8_t line[] = { M_LOAD, M_MODE, M_FULL, M_NEW, M_QUIT };
+        const char *from = a->classic ? menu_letter[a->disks] : modern, *letter = k.sym >= 'a' && k.sym <= 'z' ? strchr(from, (char)k.sym) : NULL;
+        int choice = !letter ? -1 : a->classic ? menu_order[a->disks][letter - from] : line[letter - from];
         if (k.sym == SDLK_ESCAPE) a->menu_open = 0;
         else if (a->classic) { if (letter) menu_do(a, choice); } /* no line is chosen, so no Enter */
         else if (k.sym == SDLK_UP || k.sym == SDLK_w) a->menu_at = (a->menu_at + M_COUNT - 1) % M_COUNT;
@@ -3969,7 +4425,7 @@ static void on_key(App *a, SDL_Keysym k)
         else if (letter) { a->menu_at = choice; if (choice != M_NEW) menu_do(a, choice); } /* a new game still wants Enter */
         return;
     }
-    if (a->world.fight.dead) { if (k.sym == SDLK_ESCAPE) { a->menu_open = 1; a->old_open = 0; a->menu_at = 0; } else if (k.sym == SDLK_RETURN || k.sym == SDLK_SPACE || k.sym == SDLK_F9) come_back(a); return; }
+    if (a->world.fight.dead) { if (k.sym == SDLK_ESCAPE) { a->menu_open = 1; a->list_open = a->disks = 0; a->menu_at = 0; } else if (k.sym == SDLK_RETURN || k.sym == SDLK_SPACE || k.sym == SDLK_F9) come_back(a); return; }
     if (a->page[0]) { a->page[0] = 0; return; }
     if (a->memo_open) { memo_key(a, k.sym); return; }
     if (k.sym >= SDLK_F1 && k.sym <= SDLK_F4) {
@@ -3995,13 +4451,13 @@ static void on_key(App *a, SDL_Keysym k)
         if (a->throwing) { a->throwing = 0; break; }
         if (a->drag >= 0) a->drag = -1;
         else if (a->map_open || a->lift_to > 0) { a->map_open = 0; slide(a, 0); }
-        else { a->menu_open = 1; a->old_open = 0; a->menu_at = 0; a->path_len = 0; }
+        else { a->menu_open = 1; a->list_open = a->disks = 0; a->menu_at = 0; a->path_len = 0; }
         break;
     case SDLK_TAB: case SDLK_m:
         if (!a->classic && !(k.mod & KMOD_ALT)) a->map_open = !a->map_open;
         break;
     case SDLK_i: slide(a, a->lift_to > 64 ? 0 : PANEL_H); break;
-    case SDLK_o: case SDLK_p: a->menu_open = 1; a->old_open = 0; a->menu_at = 0; a->path_len = 0; break; /* the original's options and pause */
+    case SDLK_o: case SDLK_p: a->menu_open = 1; a->list_open = a->disks = 0; a->menu_at = 0; a->path_len = 0; break; /* the original's options and pause */
     case SDLK_t: world_take(&a->world, a->hero.row, a->hero.col, -1); settle(a); break;
     case SDLK_1: case SDLK_2: case SDLK_3: case SDLK_4: case SDLK_5: case SDLK_6:
         press_attack(a, k.sym >= SDLK_4, (k.sym - SDLK_1) % 3);
@@ -4035,21 +4491,14 @@ static void right_click(App *a)
 
 static void on_button(App *a, int button)
 {
+    if (a->list_open && a->creating) { list_button(a, button); return; }
     if (a->effect) { a->effect = EFFECT_NONE; a->hold = 1e9; return; }
     if (a->talk_open) { talk_button(a, button); return; }
-    if (a->menu_open && a->old_open) {
-        int i = old_hit(a);
-        a->hold = 1e9;
-        if (button == SDL_BUTTON_RIGHT || (button == SDL_BUTTON_LEFT && !inside(a, old_rect(a, -1)))) a->old_open = 0;
-        else if (button == SDL_BUTTON_LEFT && inside(a, old_rect(a, -2))) old_move(a, a->old_at - OLD_ROWS);
-        else if (button == SDL_BUTTON_LEFT && inside(a, old_rect(a, -3))) old_move(a, a->old_at + OLD_ROWS);
-        else if (button == SDL_BUTTON_LEFT && i >= 0) old_load(a, i);
-        return;
-    }
+    if (a->list_open) { list_button(a, button); return; }
     if (a->menu_open && a->asking) { a->asking = a->menu_open = 0; a->hold = 1e9; return; }
     if (a->menu_open) {
         if (button == SDL_BUTTON_RIGHT) a->menu_open = 0; /* as in the original */
-        for (int i = 0; i < M_COUNT; i++) if (button == SDL_BUTTON_LEFT && inside(a, menu_rect(a, i))) { menu_do(a, i); break; }
+        for (int i = 0; i < M_ALL; i++) if (button == SDL_BUTTON_LEFT && inside(a, menu_rect(a, i))) { menu_do(a, i); break; }
         a->hold = 1e9;
         return;
     }
@@ -4099,7 +4548,7 @@ static void on_button(App *a, int button)
                 if (!(w->item[w->pack[hit]].inside >= 0 && world_unpack(w, hit))) world_wear(w, hit);
                 settle(a);
             }
-        } else if (hit == HUD_DISK) { a->menu_open = 1; a->old_open = 0; a->menu_at = 0; a->path_len = 0; }
+        } else if (hit == HUD_DISK) { a->menu_open = 1; a->list_open = a->disks = 0; a->menu_at = 0; a->path_len = 0; }
         else if (hit == HUD_FACE) slide(a, a->lift_to > 64 ? 0 : PANEL_H);
         else if (hit == HUD_BAR && button == SDL_BUTTON_LEFT) { a->sliding = 1; a->slide_from = a->my; a->slide_was = a->lift; }
         else if (hit == HUD_ATTACK) {
@@ -4211,7 +4660,7 @@ int main(int argc, char **argv)
         return 1;
     }
     if (at[0] >= 0) { world_go(&a.world, at[0], at[1], at[2]); settle(&a); }
-    else if (a.keep && !load_game(&a, "auto.sav")) toast(&a, "Welcome back. Esc opens the menu.");
+    else if (a.keep && (!load_game(&a, "auto.sav") || !load_newest(&a))) toast(&a, "Welcome back. Esc opens the menu.");
     else if (a.keep) { a.no_game = 1; create_start(&a); }
 
     Uint64 last = SDL_GetPerformanceCounter();
@@ -4225,14 +4674,15 @@ int main(int argc, char **argv)
             else if (a.filming && e.type == SDL_MOUSEBUTTONDOWN) ending_skip(&a.film);
             else if (a.filming && e.type == SDL_DROPFILE) SDL_free(e.drop.file);
             else if (a.filming && e.type != SDL_WINDOWEVENT) ;
-            else if (a.creating && a.create.result) ; /* made up their mind already */
-            else if (a.creating && e.type == SDL_KEYDOWN && (!e.key.repeat || (e.key.keysym.sym != SDLK_RETURN && (a.classic || e.key.keysym.sym != SDLK_ESCAPE) && !create_telling(&a.create)))) create_press(&a, e.key.keysym);
-            else if (a.creating && e.type == SDL_TEXTINPUT) create_type(&a.create, e.text.text);
-            else if (a.creating && e.type == SDL_MOUSEMOTION) { mouse_at(&a, e.motion.x, e.motion.y); create_point(&a, 0); }
-            else if (a.creating && e.type == SDL_MOUSEBUTTONDOWN) { mouse_at(&a, e.button.x, e.button.y); create_point(&a, e.button.button); }
-            else if (a.creating && e.type == SDL_DROPFILE) SDL_free(e.drop.file);
-            else if (a.creating && e.type != SDL_WINDOWEVENT) ;
-            else if (e.type == SDL_KEYDOWN && (!e.key.repeat || a.packing || (a.talk_open && e.key.keysym.sym == SDLK_BACKSPACE))) on_key(&a, e.key.keysym);
+            else if (a.creating && !a.list_open && a.create.result) ; /* made up their mind already */
+            else if (a.creating && !a.list_open && e.type == SDL_KEYDOWN && (!e.key.repeat || (e.key.keysym.sym != SDLK_RETURN && (a.classic || e.key.keysym.sym != SDLK_ESCAPE) && !create_telling(&a.create)))) create_press(&a, e.key.keysym);
+            else if (a.creating && !a.list_open && e.type == SDL_TEXTINPUT) create_type(&a.create, e.text.text);
+            else if (a.creating && !a.list_open && e.type == SDL_MOUSEMOTION) { mouse_at(&a, e.motion.x, e.motion.y); create_point(&a, 0); }
+            else if (a.creating && !a.list_open && e.type == SDL_MOUSEBUTTONDOWN) { mouse_at(&a, e.button.x, e.button.y); create_point(&a, e.button.button); }
+            else if (a.creating && !a.list_open && e.type == SDL_DROPFILE) SDL_free(e.drop.file);
+            else if (a.creating && !a.list_open && e.type != SDL_WINDOWEVENT) ;
+            else if (e.type == SDL_KEYDOWN && (!e.key.repeat || a.packing || ((a.talk_open || a.list_open) && e.key.keysym.sym == SDLK_BACKSPACE))) on_key(&a, e.key.keysym);
+            else if (e.type == SDL_TEXTINPUT && a.list_open) list_type(&a, e.text.text);
             else if (e.type == SDL_TEXTINPUT && a.talk_open) talk_type(&a, e.text.text);
             else if (e.type == SDL_KEYUP) on_key_up(&a, e.key.keysym);
             else if (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) { a.throwing = a.fire = 0; sticky_question(1); }
@@ -4245,13 +4695,13 @@ int main(int argc, char **argv)
                     slide(&a, a.slide_was + (double)(a.slide_from - a.my) / k);
                     a.lift = a.lift_to;
                 }
-                if (a.menu_open && a.old_open) { int i = old_hit(&a); if (i >= 0) a.old_at = i; }
+                if (a.list_open) { int i = a.classic && !a.list_ask ? list_hit(&a) : -1; if (i >= 0) a.list_at = i; }
                 else if (a.menu_open) for (int i = 0; i < M_COUNT; i++) if (inside(&a, menu_rect(&a, i))) a.menu_at = i;
             } else if (e.type == SDL_MOUSEBUTTONDOWN) { mouse_at(&a, e.button.x, e.button.y); on_button(&a, e.button.button); }
             else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_MIDDLE) a.wheel_at = SDL_GetTicks() + 250; /* pressing a wheel often turns it */
             else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_RIGHT) { if (a.fire == SDL_BUTTON_RIGHT) a.fire = 0; }
             else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT) { mouse_at(&a, e.button.x, e.button.y); end_drag(&a); if (a.fire == SDL_BUTTON_LEFT) a.fire = 0; }
-            else if (e.type == SDL_MOUSEWHEEL && e.wheel.y && a.menu_open && a.old_open) old_move(&a, a.old_at + (e.wheel.y < 0 ? 1 : -1));
+            else if (e.type == SDL_MOUSEWHEEL && e.wheel.y && a.list_open) { if (!a.list_ask) list_move(&a, a.list_at + (e.wheel.y < 0 ? 1 : -1)); }
             else if (e.type == SDL_MOUSEWHEEL && (a.talk_open || a.effect)) ;
             else if (e.type == SDL_MOUSEWHEEL && e.wheel.y && slot_at(&a) >= 0) { /* more shelves */
                 a.world.shelf_page = e.wheel.y < 0 && shelf_more(&a.world);
@@ -4268,7 +4718,8 @@ int main(int argc, char **argv)
         last = now;
         if (dt > 0.05) dt = 0.05;
         a.hold -= dt;
-        if (a.creating) { create_tick(&a.create, dt); create_end(&a); }
+        if ((a.list_blink += dt) >= 1) a.list_blink = 0;
+        if (a.creating && !a.list_open) { create_tick(&a.create, dt); create_end(&a); }
         if (a.filming) { ending_tick(&a.film, dt * CLOCK_RATE / 10); film_end(&a); }
         int waits = a.creating || a.filming;
         if (!waits && (SDL_GetMouseState(NULL, NULL) & SDL_BUTTON_LMASK) && a.hold <= 0 && a.drag < 0 && !a.sliding && !a.map_open && !a.memo_open && !a.menu_open && !a.page[0] && !a.talk_open) {

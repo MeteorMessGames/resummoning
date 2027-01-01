@@ -1,7 +1,7 @@
 /* Usage: test_world <game folder> [save file] [part]. Plays the rules without a window.
  * Parts 1 to 3 can run at the same time, each with its own save file; without one it does everything. */
 #include "../src/create.h"
-#include "../src/ogsave.h"
+#include "../src/saves.h"
 #include "../src/rules.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,13 +63,13 @@ static int solve(void)
 
 static uint32_t mix(uint32_t h, const uint8_t *b, size_t n) { for (; n; n--) h = (h ^ *b++) * 16777619u; return h; }
 
-/* Rewrites a save the way an earlier version wrote it: no spells, and the old name. */
+/* Rewrites a save the way an earlier version wrote it: no spells, no name at its end, and the old version. */
 static int old_save(const char *path, int levels, const char *version)
 {
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     fseek(f, 0, SEEK_END);
-    size_t n = (size_t)ftell(f) - 12 - sizeof(Story) - sizeof(Rock) * (size_t)w.rock_count, tail = levels * sizeof(Level), keep = sizeof((World *)0)->item + sizeof((World *)0)->pack;
+    size_t n = (size_t)ftell(f) - 72 - 12 - sizeof(Story) - sizeof(Rock) * (size_t)w.rock_count, tail = levels * sizeof(Level), keep = sizeof((World *)0)->item + sizeof((World *)0)->pack;
     size_t magic = version[6] == '4' ? sizeof(Magic) + sizeof(Fight) : version[6] == '3' ? sizeof(Magic) : 0, head = n - tail - keep - sizeof(Magic) - sizeof(Fight);
     uint8_t *b = malloc(n);
     rewind(f);
@@ -809,7 +809,23 @@ static void test_create(Game *g, const char *path)
     create_key(&t, 'c');
     CHECK(create_telling(&t) == 1 && create_height(&t) == TALL_H);
     create_key(&t, KEY_ESCAPE);
+    CHECK(t.step == STEP_FACE && !create_telling(&t) && t.at == 1);
+    create_key(&t, KEY_ESCAPE);
+    CHECK(t.step == STEP_TITLE && !t.modern && !t.result);
+    create_key(&t, 'c');
+    create_key(&t, KEY_ESCAPE);
+    create_key(&t, KEY_ENTER);
+    create_key(&t, KEY_ENTER);
+    CHECK(t.step == STEP_NAME);
+    create_key(&t, KEY_ESCAPE);
+    CHECK(t.step == STEP_FACE);
+    create_key(&t, KEY_ENTER);
+    create_key(&t, KEY_ENTER);
+    create_key(&t, KEY_ENTER);
+    CHECK(t.who.name[0] && create_telling(&t));
+    create_key(&t, KEY_ESCAPE);
     CHECK(t.step == STEP_SHEET && !t.classic && !t.result && create_height(&t) == SHEET_H);
+    t.who.name[0] = 0;
     create_type(&t, "c");
     CHECK(!t.who.name[0]);
     create_tick(&t, 0.01);
@@ -877,12 +893,26 @@ static void test_create(Game *g, const char *path)
         } else {
             int parts = 0, was = 0, face = c.who.face;
             CHECK(create_telling(&c) == 1);
-            if (run % 3 == 0) create_key(&c, KEY_ESCAPE);
-            else for (int n = 0; n < 9000 && create_telling(&c); n++) { /* by itself, or with the key */
-                if (create_telling(&c) != was) { was = create_telling(&c); parts++; create_draw(&c, &s, palette); }
-                if (run % 3 == 1) create_tick(&c, 0.05); else create_key(&c, KEY_ENTER);
+            for (int n = 0; n < 9000 && c.step != STEP_SHEET; n++) { /* by itself, or with the key */
+                if (create_telling(&c) && create_telling(&c) != was) { was = create_telling(&c); parts++; }
+                create_draw(&c, &s, palette);
+                if (c.step == STEP_FACE) {
+                    create_key(&c, KEY_RIGHT);
+                    create_key(&c, KEY_RIGHT);
+                    create_mouse(&c, FACE_LESS + 8, FACE_ROW * 2 + 16); /* the arrow back */
+                    create_click(&c, 0);
+                    CHECK(c.step == STEP_FACE && c.who.face == (face + 1) % g->face_count);
+                    if (run % 2) create_key(&c, KEY_ENTER); /* with the mouse still on the arrow */
+                    else { create_mouse(&c, 160, 92); create_click(&c, 0); } /* the face in the orb */
+                    CHECK(create_telling(&c));
+                } else if (c.step == STEP_NAME) {
+                    create_type(&c, "Ada");
+                    create_draw(&c, &s, palette);
+                    create_key(&c, KEY_ENTER);
+                } else if (run % 3 == 1) create_tick(&c, 0.05);
+                else create_key(&c, run % 3 ? KEY_ENTER : KEY_ESCAPE);
             }
-            CHECK(parts == (run % 3 ? 17 : 0) && !c.result && !c.classic && c.who.face == face);
+            CHECK(parts == (run % 3 ? 18 : 3) && !c.result && !c.classic && c.who.face == (face + 1) % g->face_count && !strcmp(c.who.name, "Ada"));
             s.h = create_height(&c);
             CHECK(c.step == STEP_SHEET);
             create_draw(&c, &s, palette);
@@ -922,6 +952,59 @@ static void test_create(Game *g, const char *path)
 
 /* Gives the hero one of these and puts it in a slot. */
 static int hold(World *w, int slot, int type) { w->pack[slot] = (int16_t)rules_new_item(w, type); return w->pack[slot] >= 0; }
+
+/* What is left of food and drink, as CODE.2 1f74:3efd has it. */
+static void test_leftovers(Game *g)
+{
+    static const int from[][2] = { { 128, 7 }, { 129, 7 }, { 131, 7 }, { 221, 7 }, { 124, 125 }, { 10, 11 }, { 132, 0 }, { 62, 0 } };
+    World w;
+    CHECK(world_open(&w, g) == 0);
+    for (size_t i = 0; i < sizeof from / sizeof *from; i++) {
+        w.magic.health = w.magic.points = 1;
+        w.fight.poisoned = w.fight.tired = 1;
+        CHECK(hold(&w, SLOT_RIGHT, from[i][0]) && magic_use(&w, SLOT_RIGHT) == 1);
+        int it = w.pack[SLOT_RIGHT];
+        CHECK(from[i][1] ? it >= 0 && w.item[it].type == from[i][1] : it < 0);
+    }
+    world_close(&w);
+}
+
+/* Named saves: written, listed newest first, renamed, and older files without a name. */
+static void test_saves(Game *g, const char *path, const char *folder)
+{
+    World w;
+    static Save s[SAVES_MAX];
+    SaveInfo in;
+    char dir[1000], one[1300];
+    snprintf(dir, sizeof dir, "%s-list-", path);
+    CHECK(world_open(&w, g) == 0);
+    for (int i = 0; i < 4; i++) { saves_path(dir, &(Save){ .kind = i < 3 ? SAVE_NAMED : SAVE_AUTO, .slot = i }, one, sizeof one); remove(one); }
+    CHECK(saves_free(dir) == 0 && saves_list(dir, folder, 1, s) == 0);
+    w.story.made = 1;
+    w.story.portrait = 12;
+    w.played = 3723;
+    snprintf(w.story.name, sizeof w.story.name, "Ada");
+    saves_path(dir, &(Save){ .kind = SAVE_NAMED, .slot = 0 }, one, sizeof one);
+    CHECK(world_save_as(&w, one, "Before the gate") == 0 && world_peek(one, &in) == 0);
+    CHECK(!strcmp(in.name, "Before the gate") && !strcmp(in.hero, "Ada") && in.face == 12 && in.level == w.no && in.played == 3723 && in.when > 0);
+    int64_t when = in.when;
+    CHECK(world_rename(one, "After it") == 0 && world_peek(one, &in) == 0 && !strcmp(in.name, "After it") && in.when == when);
+    w.played = 0;
+    CHECK(world_load(&w, one) == 0 && w.played == 3723 && saves_free(dir) == 1);
+    saves_path(dir, &(Save){ .kind = SAVE_NAMED, .slot = 1 }, one, sizeof one);
+    CHECK(world_save_as(&w, one, "Second") == 0);
+    saves_path(dir, &(Save){ .kind = SAVE_AUTO }, one, sizeof one);
+    CHECK(world_save(&w, one) == 0 && world_peek(one, &in) == 0 && !in.name[0]);
+    int n = saves_list(dir, folder, 1, s);
+    CHECK(n == 2 && s[0].info.when >= s[1].info.when && saves_named(s, n, "After it") >= 0 && saves_named(s, n, "Before the gate") < 0);
+    n = saves_list(dir, folder, 0, s);
+    CHECK(n >= 3);
+    for (int i = 3; i < n; i++) CHECK(s[i].kind == SAVE_OLD && s[i].info.hero[0] && s[i].info.face >= 0 && s[i].info.name[0]);
+    for (int i = 0; i < 2; i++) CHECK(s[i].kind != SAVE_OLD && s[i].info.when >= s[i + 1].info.when);
+    for (int i = 0; i < 4; i++) { saves_path(dir, &(Save){ .kind = i < 3 ? SAVE_NAMED : SAVE_AUTO, .slot = i }, one, sizeof one); remove(one); }
+    CHECK(world_peek(one, &in) != 0);
+    world_close(&w);
+}
 
 static void be_quiet(World *w) { while (w->talk.show) talk_stop(w, 1); }
 
@@ -1221,7 +1304,7 @@ int main(int argc, char **argv)
     game_close(&g);
     }
     if (part != 1 && !game_open(&g, argv[1])) {
-        if (part != 3) { test_talk(&g); test_shows(&g); test_endings(&g); test_magic(&g); test_speed(&g); test_rocks(&g, path); test_gear(&g, path); test_floors(&g); test_quest(&g, path); test_create(&g, path); }
+        if (part != 3) { test_talk(&g); test_shows(&g); test_endings(&g); test_magic(&g); test_speed(&g); test_rocks(&g, path); test_gear(&g, path); test_floors(&g); test_quest(&g, path); test_create(&g, path); test_leftovers(&g); test_saves(&g, path, argv[1]); }
         if (part != 2) test_fight(&g);
         game_close(&g);
     }

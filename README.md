@@ -44,11 +44,13 @@ story can be brought to its end. There is no sound or intro yet.
 - Runes, potions and food: right-click to use (Modern), or hold one and click its gold gem.
 - `?` shows health, magic, load and armour; V the version; Alt+T the time; Ctrl+T how long you have played.
   Alt+A opens the menu at New game, Alt+Q at Save and quit.
-- In the menu, first letters work: S (Classic) save, L load, O original saves, M mode, F fullscreen, N new game, Q quit,
-  R (Modern) resume. In Modern, W and S move up and down, and N only picks New game: press Enter to start it.
-- Save: F5. Load: F9 (Modern). The game also saves when you change level or quit.
-- Your saves from the original: "Load an original save" in the menu. They are only read, never changed. Not carried over
-  yet: the hero's face.
+- In the menu, letters work: in Classic those of the underlined words; in Modern L load, M mode, F fullscreen, N new game, Q quit,
+  R resume. In Modern, W and S move up and down, and N only picks New game: press Enter to start it.
+- Save and load: in the menu, as many named saves as the original (100). Modern shows each one's hero, level, time played and date, and can
+  rename (R) and delete (Del) there. Classic has the original's disk options menu: S save, R restore, D delete, C change a name; like the
+  original it replaces and deletes without asking.
+- Quick save: F5. Quick load: F9 (Modern). The game also saves by itself when you change level or quit ("Autosave" in the list).
+- Your saves from the original are at the end of the restore list. They are only read, never changed.
 - Zoom: mouse wheel. Map: Tab or M. Full screen: F11 or Alt+Enter. Menu: Esc, O or the disk
 
 The menu switches between **Modern** and **Classic**. Classic moves in the
@@ -82,6 +84,7 @@ painted too: a `pictures` folder beside the program with 32-bit BMPs named `NUMB
 pixels to one of the original's. The panel is painted once its wall, `3-0.bmp`, is there, and an ending once every picture in it
 is there; other single pictures that are missing show the original's. Classic always shows the original's. No pictures come with this project.
 `sheet.bmp` in the same folder, 1920 x 1200, is the frame, glass and arrows of Modern's hero sheet; without it the original's are drawn.
+`frame.bmp` and `saves.bmp`, 1920 x 1200 too, are the frames of Modern's menu and its list of saves.
 
 Tests: `test_world <game folder>` plays the rules without a window, and
 `test_archive <game folder>` reads every picture and text.

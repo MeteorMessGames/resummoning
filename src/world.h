@@ -86,6 +86,11 @@ int world_unpack(World *w, int slot);            /* moves a container's contents
 
 /* A save holds every level as the hero left it. 0 on success; a failed load changes nothing. */
 int world_save(const World *w, const char *path);
+enum { SAVE_NAME = 50 }; /* as many letters as the original allows, and the end */
+typedef struct { char name[SAVE_NAME], hero[HERO_NAME]; int level, face; double played; int64_t when; } SaveInfo; /* face: -1 not known. when: seconds since 1970 */
+int world_save_as(const World *w, const char *path, const char *name);
+int world_peek(const char *path, SaveInfo *out);       /* what a save is, without loading it. 0 on success */
+int world_rename(const char *path, const char *name);  /* 0 on success */
 int world_load(World *w, const char *path);
 
 const uint8_t *object_info(const Game *g, int type);

@@ -85,6 +85,9 @@ int og_list(const char *folder, OgSave *out, int max)
         *s = (OgSave){ .slot = slot, .level = *mem(&f, 0x3F98), .played = seconds(&f) };
         memcpy(s->name, f.data + NAME_AT, OG_NAME - 1);
         for (char *c = s->name; *c; c++) if (*c < 32 || *c > 126) *c = '?';
+        snprintf(s->hero, sizeof s->hero, "%.*s", HERO_NAME - 1, (const char *)mem(&f, HERO));
+        s->face = u16(mem(&f, 0x6FCB));
+        if (s->face >= 90) s->face = -1;
         free(f.data);
     }
     return n;
